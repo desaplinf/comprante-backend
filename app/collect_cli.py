@@ -13,7 +13,7 @@ import sys
 from . import config
 from .database import SessionLocal, ensure_schema
 from .routers.centers import ensure_centers
-from .services.collector import active_source_ids, purge_expired, run_collection_many
+from .services.collector import active_source_ids, process_pending_uploads, purge_expired, run_collection_many
 
 log = logging.getLogger("collect_cli")
 
@@ -33,6 +33,13 @@ def main() -> int:
         i = sys.argv.index("--sources")
         raw = sys.argv[i + 1] if i + 1 < len(sys.argv) else ""
         wanted = [int(x) for x in raw.split(",") if x.strip().isdigit()]
+
+    # Primero los PDF subidos desde el ordenador
+    n = process_pending_uploads()
+    if n:
+        log.info("PDF subidos tratados: %d", n)
+    if "--only-uploads" in sys.argv:
+        return 0
 
     with SessionLocal() as db:
         ensure_centers(db)

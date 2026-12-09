@@ -1,3 +1,4 @@
+import hashlib
 from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
@@ -7,8 +8,9 @@ from sqlalchemy.orm import Session, selectinload
 
 from ..database import get_db
 from .. import config
-from ..models import Catalog, Center, Offer
+from ..models import Catalog, Center, Offer, PendingUpload
 from ..services.collector import known_pdf, process_uploaded_pdf, upload_source
+from ..services.remote import dispatch_collection, remote_enabled
 from ..schemas import CatalogHistoryOut
 
 router = APIRouter(prefix="/catalogs", tags=["Historial de folletos"])
@@ -82,9 +84,6 @@ async def upload_pdf(
 
     Si ese PDF ya se trató antes, no se vuelve a analizar.
     """
-    error = config.provider_error()
-    if error:
-        raise HTTPException(400, error)
     center = db.get(Center, center_id)
     if not center:
         raise HTTPException(404, "Centro no encontrado")
@@ -98,7 +97,35 @@ async def upload_pdf(
         return {"status": "known", "catalog_id": known.id,
                 "message": f"Ese folleto ya se trató el {known.fetched_at:%d/%m/%Y} ({known.offers_found or 0} ofertas)."}
     src = upload_source(db, center)
-    name = file.filename or "folleto.pdf"
-    background.add_task(process_uploaded_pdf, src.id, pdf, name, (title or f"{center.chain} · {name}")[:180])
+    name = (file.filename or "folleto.pdf")[:200]
+    final_title = (title or f"{center.chain} · {name}")[:180]
+
+    if remote_enabled():
+        # Lo analiza GitHub Actions (más fiable que el servidor gratuito)
+        fp = "pdf:" + hashlib.sha256(pdf).hexdigest()
+        if db.scalar(select(PendingUpload.id).where(PendingUpload.fingerprint == fp)):
+            return {"status": "pending", "message": f"{name} ya está esperando a ser analizado."}
+        db.add(PendingUpload(source_id=src.id, filename=name, title=final_title, fingerprint=fp, pdf=pdf))
+        src.last_status, src.last_error = "queued", f"{name}: esperando a GitHub Actions…"
+        db.commit()
+        ok, msg = dispatch_collection(only_uploads=True)
+        if not ok:
+            return {"status": "stored", "source_id": src.id,
+                    "message": f"PDF guardado; se analizará en la próxima recogida ({msg})."}
+        return {"status": "queued", "source_id": src.id,
+                "message": f"{name} enviado a GitHub Actions para {center.name}. Tardará unos minutos."}
+
+    error = config.provider_error()
+    if error:
+        raise HTTPException(400, error)
+    background.add_task(process_uploaded_pdf, src.id, pdf, name, final_title)
     return {"status": "queued", "source_id": src.id,
-            "message": f"Analizando {name} para {center.name}. Consulta el resultado en /sources o /catalogs."}
+            "message": f"Analizando {name} para {center.name} en el servidor."}
+
+
+@router.get("/uploads/pending")
+def pending_uploads(db: Session = Depends(get_db)):
+    """PDF subidos que esperan a ser analizados (o que fallaron)."""
+    rows = db.scalars(select(PendingUpload).order_by(PendingUpload.id)).all()
+    return [{"id": p.id, "filename": p.filename, "title": p.title, "attempts": p.attempts,
+             "last_error": p.last_error, "created_at": p.created_at} for p in rows]

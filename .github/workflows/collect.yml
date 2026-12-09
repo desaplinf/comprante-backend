@@ -13,6 +13,10 @@ on:
         description: "IDs de fuentes separados por comas (vacio = todas las de los centros marcados)"
         type: string
         default: ""
+      only_uploads:
+        description: "Solo analizar los PDF subidos desde el ordenador"
+        type: boolean
+        default: false
 
 concurrency:
   group: recoger-ofertas
@@ -43,8 +47,10 @@ jobs:
           LLM_PROVIDER: gemini
           SOURCES: ${{ inputs.sources }}
           FORCE: ${{ inputs.force }}
+          ONLY_UPLOADS: ${{ inputs.only_uploads }}
         run: |
           ARGS=""
           if [ "$FORCE" = "true" ]; then ARGS="--force"; fi
+          if [ "$ONLY_UPLOADS" = "true" ]; then ARGS="$ARGS --only-uploads"; fi
           if [ -n "$SOURCES" ]; then ARGS="$ARGS --sources $SOURCES"; fi
           python -m app.collect_cli $ARGS

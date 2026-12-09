@@ -46,3 +46,8 @@ La base de datos se actualiza sola al arrancar (no hay que borrar nada en Neon).
 ## 5.7
 - Folletos que son páginas web (Aldi): se lee primero el texto (1 llamada a la IA); si da 8+ ofertas no se leen las imágenes.
 - Páginas de PDF convertidas a JPEG (menos memoria en Render).
+
+## 5.8 PDF subidos analizados por GitHub Actions
+- POST /catalogs/upload guarda el PDF (tabla pending_uploads) y lanza GitHub Actions (only_uploads).
+  Al terminar se borra el PDF guardado. GET /catalogs/uploads/pending muestra los que esperan o fallaron.
+- Si fallan todas las páginas, el error indica el motivo (cupo de Gemini, clave...).

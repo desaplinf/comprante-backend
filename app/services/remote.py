@@ -12,13 +12,15 @@ def remote_enabled() -> bool:
     return bool(config.GITHUB_TOKEN and config.GITHUB_REPO)
 
 
-def dispatch_collection(source_ids: list[int] | None = None, force: bool = False) -> tuple[bool, str]:
+def dispatch_collection(source_ids: list[int] | None = None, force: bool = False,
+                        only_uploads: bool = False) -> tuple[bool, str]:
     """Pide a GitHub Actions que ejecute el workflow de recogida. Devuelve (ok, mensaje)."""
     if not remote_enabled():
         return False, "Falta configurar GITHUB_TOKEN y GITHUB_REPO en el servidor."
     url = (f"https://api.github.com/repos/{config.GITHUB_REPO}/actions/workflows/"
            f"{config.GITHUB_WORKFLOW}/dispatches")
-    inputs = {"force": bool(force), "sources": ",".join(str(i) for i in (source_ids or []))}
+    inputs = {"force": bool(force), "sources": ",".join(str(i) for i in (source_ids or [])),
+              "only_uploads": bool(only_uploads)}
     try:
         r = httpx.post(
             url,

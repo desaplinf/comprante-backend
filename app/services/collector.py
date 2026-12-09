@@ -7,7 +7,7 @@ from sqlalchemy import or_, select
 
 from .. import config
 from ..database import SessionLocal
-from ..models import BasketItem, Catalog, Center, Offer, ShoppingItem, Source
+from ..models import BasketItem, Catalog, Center, Offer, PendingUpload, ShoppingItem, Source
 from . import extractor, fetcher
 from .offerdata import apply_promo, group_key_for
 from .providers import get_provider
@@ -97,12 +97,17 @@ def _retire_others(db, source: Source, keep_id: int | None) -> None:
             old.status = "replaced"
 
 
+LAST_PAGE_ERROR = ""
+
+
 def _read_pages(source: Source, data, page_numbers: list[int]) -> tuple[list[Offer], list[int]]:
     """Pasa por la IA solo las páginas indicadas. Devuelve (ofertas, páginas que fallaron)."""
+    global LAST_PAGE_ERROR
+    LAST_PAGE_ERROR = ""
     provider = get_provider()
     offers: list[Offer] = []
     failed: list[int] = []
-    for page_no in page_numbers:
+    for idx, page_no in enumerate(page_numbers):
         if page_no < 1 or page_no > len(data.images):
             continue
         img = data.images[page_no - 1]
@@ -110,7 +115,12 @@ def _read_pages(source: Source, data, page_numbers: list[int]) -> tuple[list[Off
             raws = provider.from_image(img.data, img.media_type, source.store)
         except Exception as exc:  # una página fallida no debe tirar todo el catálogo
             failed.append(page_no)
+            LAST_PAGE_ERROR = LAST_PAGE_ERROR or str(exc)[:300]
             log.warning("  página %d falló: %s", page_no, exc)
+            if "cupo" in str(exc).lower() or "401" in str(exc) or "403" in str(exc):
+                # Sin cupo o clave no válida: no tiene sentido seguir; el resto se reintenta otro día
+                failed += [p for p in page_numbers[idx + 1:] if 1 <= p <= len(data.images)]
+                break
             continue
         for raw in raws:
             offer = build_offer(raw, source)
@@ -190,7 +200,7 @@ def _process_catalog(db, source: Source, url: str, title_hint: str, retire: bool
         offers = text_offers + offers
     if data.images and len(failed) == len(data.images) and not text_offers:
         # No se guarda en el historial: se reintentará entero en la próxima recogida
-        raise RuntimeError("Falló la interpretación de todas las páginas del folleto.")
+        raise RuntimeError(f"Falló la interpretación de todas las páginas del folleto. Motivo: {LAST_PAGE_ERROR}")
     if failed:
         log.warning("'%s': fallaron las páginas %s; se reintentarán solo esas", source.name, failed)
 
@@ -440,8 +450,37 @@ def known_pdf(db, pdf: bytes) -> Catalog | None:
     return db.scalar(select(Catalog).where(Catalog.fingerprint == fp))
 
 
-def process_uploaded_pdf(source_id: int, pdf: bytes, filename: str, title: str) -> None:
-    """Analiza un PDF subido (se ejecuta en segundo plano en el servidor)."""
+def process_pending_uploads(max_attempts: int = 3) -> int:
+    """GitHub Actions: analiza los PDF subidos que están esperando. Devuelve cuántos se trataron."""
+    from sqlalchemy.orm import undefer
+
+    db = SessionLocal()
+    try:
+        pending = db.scalars(select(PendingUpload).options(undefer(PendingUpload.pdf))
+                             .where(PendingUpload.attempts < max_attempts).order_by(PendingUpload.id)).all()
+        jobs = [(p.id, p.source_id, p.pdf, p.filename, p.title) for p in pending]
+    finally:
+        db.close()
+    for pid, source_id, pdf, filename, title in jobs:
+        log.info("PDF subido: %s", filename)
+        ok = process_uploaded_pdf(source_id, pdf, filename, title)
+        db = SessionLocal()
+        try:
+            p = db.get(PendingUpload, pid)
+            if p is not None:
+                if ok:
+                    db.delete(p)  # ya está en el historial: no hace falta guardar el PDF
+                else:
+                    p.attempts += 1
+                    p.last_error = (db.get(Source, source_id).last_error or "")[:1000]
+                db.commit()
+        finally:
+            db.close()
+    return len(jobs)
+
+
+def process_uploaded_pdf(source_id: int, pdf: bytes, filename: str, title: str) -> bool:
+    """Analiza un PDF subido. Devuelve True si quedó tratado (nuevo o ya conocido)."""
     db = SessionLocal()
     try:
         source = db.get(Source, source_id)
@@ -456,6 +495,7 @@ def process_uploaded_pdf(source_id: int, pdf: bytes, filename: str, title: str) 
             source.last_error = f"{filename}: analizado correctamente."
         source.last_checked = datetime.utcnow()
         db.commit()
+        return True
     except Exception as exc:
         db.rollback()
         source = db.get(Source, source_id)
@@ -464,5 +504,6 @@ def process_uploaded_pdf(source_id: int, pdf: bytes, filename: str, title: str) 
             source.last_checked = datetime.utcnow()
             db.commit()
         log.exception("Error analizando PDF subido %s", filename)
+        return False
     finally:
         db.close()

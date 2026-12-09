@@ -182,3 +182,18 @@ class PurchaseItem(Base):
     product_name: Mapped[str | None] = mapped_column(String(200), nullable=True)  # producto concreto comprado
 
     purchase: Mapped[Purchase] = relationship(back_populates="items")
+
+
+class PendingUpload(Base):
+    """PDF subido desde el ordenador, esperando a que GitHub Actions lo analice. Se borra al terminar."""
+    __tablename__ = "pending_uploads"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    source_id: Mapped[int] = mapped_column(Integer)
+    filename: Mapped[str] = mapped_column(String(200))
+    title: Mapped[str] = mapped_column(String(200))
+    fingerprint: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    pdf: Mapped[bytes] = mapped_column(LargeBinary, deferred=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
