@@ -1,0 +1,48 @@
+import logging
+import os
+import secrets
+
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+
+from .database import Base, engine
+from .routers import sources, offers, habituals, shopping
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+Base.metadata.create_all(bind=engine)
+
+API_KEY = os.getenv("API_KEY", "").strip()
+# En la nube (Render) la recogida se hace desde GitHub Actions, no desde la API.
+ENABLE_COLLECT_API = os.getenv("ENABLE_COLLECT_API", "1").strip().lower() in ("1", "true", "yes", "si")
+
+
+def require_key(x_api_key: str | None = Header(default=None)):
+    """Si hay API_KEY configurada, todas las rutas (salvo '/') exigen la cabecera X-API-Key."""
+    if API_KEY and not secrets.compare_digest((x_api_key or "").encode(), API_KEY.encode()):
+        raise HTTPException(status_code=401, detail="Clave de API no valida")
+
+
+app = FastAPI(title="COMPRANTE")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+protegido = [Depends(require_key)]
+app.include_router(sources.router, dependencies=protegido)
+app.include_router(offers.router, dependencies=protegido)
+app.include_router(habituals.router, dependencies=protegido)
+app.include_router(shopping.router, dependencies=protegido)
+
+if ENABLE_COLLECT_API:
+    from .routers import collect
+    app.include_router(collect.router, dependencies=protegido)
+
+
+@app.get("/")
+def root():
+    return {"app": "COMPRANTE", "status": "ok"}

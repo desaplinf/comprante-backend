@@ -1,0 +1,10 @@
+fastapi
+uvicorn[standard]
+sqlalchemy
+pg8000
+pydantic
+httpx
+playwright
+pymupdf
+python-dotenv
+# anthropic   <- solo si usas LLM_PROVIDER=anthropic

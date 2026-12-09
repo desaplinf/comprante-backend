@@ -1,0 +1,159 @@
+"""Descarga catálogos (PDF, imágenes o páginas web) y los convierte en imágenes/texto."""
+import hashlib
+from dataclasses import dataclass, field
+
+import httpx
+
+from .. import config
+
+IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
+
+
+@dataclass
+class PageImage:
+    data: bytes
+    media_type: str
+
+
+@dataclass
+class CatalogData:
+    images: list[PageImage] = field(default_factory=list)
+    content_hash: str = ""
+
+
+def _hash_images(images: list[PageImage]) -> str:
+    h = hashlib.sha256()
+    for img in images:
+        h.update(img.data)
+    return h.hexdigest()
+
+
+# ------------------------------- PDF ---------------------------------------
+
+def pdf_to_images(data: bytes) -> list[PageImage]:
+    import fitz  # PyMuPDF (import perezoso)
+
+    doc = fitz.open(stream=data, filetype="pdf")
+    images: list[PageImage] = []
+    for index, page in enumerate(doc):
+        if index >= config.MAX_PAGES_PER_CATALOG:
+            break
+        rect = page.rect
+        zoom = min(3.0, 1800 / max(rect.width, rect.height))
+        png = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom)).tobytes("png")
+        if len(png) > 4_500_000:  # límite de imagen de la API: 5 MB
+            png = page.get_pixmap(matrix=fitz.Matrix(zoom * 0.6, zoom * 0.6)).tobytes("png")
+        images.append(PageImage(png, "image/png"))
+    doc.close()
+    return images
+
+
+# ------------------------------ Navegador ----------------------------------
+
+def _prepare_page(page, url: str) -> None:
+    page.goto(url, wait_until="domcontentloaded", timeout=60_000)
+    try:
+        page.wait_for_load_state("networkidle", timeout=15_000)
+    except Exception:
+        pass
+    # Aceptar cookies si aparece un botón típico (mejor esfuerzo)
+    for label in ("Aceptar todas", "Aceptar todo", "Aceptar", "Accept all", "Accept"):
+        try:
+            page.get_by_role("button", name=label).first.click(timeout=1500)
+            break
+        except Exception:
+            continue
+    # Desplazarse para cargar imágenes diferidas
+    page.evaluate(
+        """async () => {
+            for (let y = 0; y < document.body.scrollHeight; y += 700) {
+                window.scrollTo(0, y);
+                await new Promise(r => setTimeout(r, 150));
+            }
+            window.scrollTo(0, 0);
+        }"""
+    )
+
+
+def _fetch_images_from_page(url: str) -> list[PageImage]:
+    from playwright.sync_api import sync_playwright
+
+    images: list[PageImage] = []
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(
+            user_agent=config.USER_AGENT, viewport={"width": 1280, "height": 1800}, locale="es-ES"
+        )
+        page = context.new_page()
+        _prepare_page(page, url)
+
+        candidates = page.evaluate(
+            """() => Array.from(document.images)
+                .map(i => ({src: i.currentSrc || i.src, w: i.naturalWidth, h: i.naturalHeight}))
+                .filter(i => i.src.startsWith('http') && i.w >= 600 && i.h >= 600)"""
+        )
+        seen: set[str] = set()
+        with httpx.Client(follow_redirects=True, timeout=60, headers={"User-Agent": config.USER_AGENT}) as client:
+            for cand in candidates:
+                if cand["src"] in seen or len(images) >= config.MAX_PAGES_PER_CATALOG:
+                    continue
+                seen.add(cand["src"])
+                try:
+                    r = client.get(cand["src"])
+                    media = r.headers.get("content-type", "").split(";")[0].strip().lower()
+                    if r.status_code == 200 and media in IMAGE_TYPES and len(r.content) < 4_800_000:
+                        images.append(PageImage(r.content, media))
+                except httpx.HTTPError:
+                    continue
+
+        if not images:  # Plan B: capturas de pantalla por tramos
+            total = page.evaluate("document.documentElement.scrollHeight")
+            y = 0
+            while y < total and len(images) < config.MAX_PAGES_PER_CATALOG:
+                shot = page.screenshot(
+                    clip={"x": 0, "y": y, "width": 1280, "height": min(1400, total - y)},
+                    full_page=True,
+                )
+                images.append(PageImage(shot, "image/png"))
+                y += 1400
+        browser.close()
+    return images
+
+
+def fetch_web_text(url: str) -> tuple[str, str]:
+    """Texto visible de una web de ofertas y su hash."""
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(user_agent=config.USER_AGENT, locale="es-ES")
+        page = context.new_page()
+        _prepare_page(page, url)
+        text = page.inner_text("body")
+        browser.close()
+    text = text.strip()[:60_000]
+    return text, hashlib.sha256(text.encode()).hexdigest()
+
+
+# ------------------------------ Punto de entrada ---------------------------
+
+def fetch_catalog(url: str) -> CatalogData:
+    """PDF directo, imagen directa o página con el folleto (navegador)."""
+    try:
+        with httpx.Client(follow_redirects=True, timeout=60, headers={"User-Agent": config.USER_AGENT}) as client:
+            r = client.get(url)
+            r.raise_for_status()
+        ctype = r.headers.get("content-type", "").split(";")[0].strip().lower()
+        if "pdf" in ctype or r.content[:4] == b"%PDF":
+            images = pdf_to_images(r.content)
+            return CatalogData(images, _hash_images(images))
+        if ctype in IMAGE_TYPES:
+            images = [PageImage(r.content, ctype)]
+            return CatalogData(images, _hash_images(images))
+    except httpx.HTTPError:
+        pass  # algunas webs bloquean descargas directas: probamos con el navegador
+
+    images = _fetch_images_from_page(url)
+    if not images:
+        raise RuntimeError("No se encontraron páginas del folleto en esa URL.")
+    return CatalogData(images, _hash_images(images))
