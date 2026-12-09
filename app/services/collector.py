@@ -2,6 +2,7 @@
 import hashlib
 import logging
 from datetime import date, datetime
+from types import SimpleNamespace
 
 from sqlalchemy import or_, select
 
@@ -100,6 +101,14 @@ def _retire_others(db, source: Source, keep_id: int | None) -> None:
 LAST_PAGE_ERROR = ""
 
 
+def _release(db, source: Source) -> SimpleNamespace:
+    """Copia los datos de la fuente y libera la conexión a la base de datos antes de un trabajo largo
+    con la IA (Neon corta las conexiones que pasan minutos sin uso)."""
+    snap = SimpleNamespace(id=source.id, center_id=source.center_id, store=source.store, name=source.name)
+    db.commit()
+    return snap
+
+
 def _read_pages(source: Source, data, page_numbers: list[int]) -> tuple[list[Offer], list[int]]:
     """Pasa por la IA solo las páginas indicadas. Devuelve (ofertas, páginas que fallaron)."""
     global LAST_PAGE_ERROR
@@ -150,6 +159,7 @@ def _process_catalog(db, source: Source, url: str, title_hint: str, retire: bool
     Devuelve 'known', 'new', 'expired' o 'empty'.
     """
     if data is None:
+        db.commit()  # no tener la conexión abierta mientras se descarga el folleto
         data = fetcher.fetch_catalog(url)
     now = datetime.utcnow()
     today = date.today()
@@ -168,7 +178,9 @@ def _process_catalog(db, source: Source, url: str, title_hint: str, retire: bool
         retry = _pages(known.failed_pages)
         if retry and known.status == "active":
             log.info("'%s': reintentando solo las páginas %s", source.name, retry)
-            extra, still = _read_pages(source, data, retry)
+            known_id = known.id
+            extra, still = _read_pages(_release(db, source), data, retry)
+            known = db.get(Catalog, known_id)
             for o in _dedupe(extra):
                 o.catalog_id = known.id
                 o.valid_from = o.valid_from or known.valid_from
@@ -184,11 +196,12 @@ def _process_catalog(db, source: Source, url: str, title_hint: str, retire: bool
         return "known"
 
     # Folletos que son páginas web con la lista de productos (p. ej. Aldi): primero el texto (1 llamada)
+    snap = _release(db, source)
     text_offers: list[Offer] = []
     if len(data.page_text) > 500:
         try:
-            raws = get_provider().from_text(data.page_text, source.store, extractor.FLYER_PAGE_HINT)
-            text_offers = [o for o in (build_offer(r, source) for r in raws) if o]
+            raws = get_provider().from_text(data.page_text, snap.store, extractor.FLYER_PAGE_HINT)
+            text_offers = [o for o in (build_offer(r, snap) for r in raws) if o]
             log.info("  texto de la página: %d ofertas", len(text_offers))
         except Exception as exc:
             log.warning("  lectura del texto de la página falló: %s", exc)
@@ -196,7 +209,7 @@ def _process_catalog(db, source: Source, url: str, title_hint: str, retire: bool
     if len(text_offers) >= config.MIN_TEXT_OFFERS:
         offers, failed = text_offers, []
     else:
-        offers, failed = _read_pages(source, data, list(range(1, len(data.images) + 1)))
+        offers, failed = _read_pages(snap, data, list(range(1, len(data.images) + 1)))
         offers = text_offers + offers
     if data.images and len(failed) == len(data.images) and not text_offers:
         # No se guarda en el historial: se reintentará entero en la próxima recogida
