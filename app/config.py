@@ -23,7 +23,7 @@ MAX_PAGES_PER_CATALOG = int(os.getenv("MAX_PAGES_PER_CATALOG", "24"))
 
 # Categorías que no se muestran en Ofertas, Mi lista ni Cesta
 EXCLUDED_CATEGORIES = [c.strip().lower() for c in os.getenv(
-    "EXCLUDED_CATEGORIES", "electrónica,informática,videojuegos,juguetes").split(",") if c.strip()]
+    "EXCLUDED_CATEGORIES", "electrónica,informática,videojuegos,juguetes,textil,hogar").split(",") if c.strip()]
 MAX_PAGES_UPLOAD = int(os.getenv("MAX_PAGES_UPLOAD", "120"))   # PDF subidos a mano: se leen enteros
 MIN_TEXT_OFFERS = int(os.getenv("MIN_TEXT_OFFERS", "8"))   # si el texto da tantas ofertas, no se leen imágenes
 MAX_CATALOGS_PER_INDEX = int(os.getenv("MAX_CATALOGS_PER_INDEX", "8"))
