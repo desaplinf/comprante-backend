@@ -134,12 +134,13 @@ def _collect_catalog(db, source: Source, force: bool) -> None:
     _process_catalog(db, source, source.url, source.name, retire=True)
 
 
-def _process_catalog(db, source: Source, url: str, title_hint: str, retire: bool) -> str:
+def _process_catalog(db, source: Source, url: str, title_hint: str, retire: bool, data=None) -> str:
     """Trata un folleto. Uno ya tratado NUNCA se vuelve a pasar por la IA (aunque se pida force).
 
     Devuelve 'known', 'new', 'expired' o 'empty'.
     """
-    data = fetcher.fetch_catalog(url)
+    if data is None:
+        data = fetcher.fetch_catalog(url)
     now = datetime.utcnow()
     today = date.today()
 
@@ -404,3 +405,50 @@ def active_source_ids(db, only_selected_centers: bool = True, kinds: list[str] |
     # Primero folletos y webs; los buscadores al final
     rows = db.execute(stmt.add_columns(Source.kind)).all()
     return [r[0] for r in sorted(rows, key=lambda r: r[1] == "search")]
+
+
+# ------------------------------- PDF subido --------------------------------
+
+def upload_source(db, center: Center) -> Source:
+    """Fuente (inactiva) donde se guardan los folletos subidos a mano para ese centro."""
+    src = db.scalar(select(Source).where(Source.center_id == center.id, Source.kind == "upload"))
+    if src is None:
+        src = Source(name=f"PDF subidos {center.name}", store=center.chain, kind="upload",
+                     url=f"upload://{center.id}", active=False, center_id=center.id, last_status="never")
+        db.add(src)
+        db.commit()
+        db.refresh(src)
+    return src
+
+
+def known_pdf(db, pdf: bytes) -> Catalog | None:
+    fp = "pdf:" + hashlib.sha256(pdf).hexdigest()
+    return db.scalar(select(Catalog).where(Catalog.fingerprint == fp))
+
+
+def process_uploaded_pdf(source_id: int, pdf: bytes, filename: str, title: str) -> None:
+    """Analiza un PDF subido (se ejecuta en segundo plano en el servidor)."""
+    db = SessionLocal()
+    try:
+        source = db.get(Source, source_id)
+        source.last_status, source.last_error = "running", f"Analizando {filename}…"
+        db.commit()
+        data = fetcher.catalog_from_pdf(pdf)
+        result = _process_catalog(db, source, f"upload://{source.center_id}/{filename}"[:500], title,
+                                  retire=False, data=data)
+        if result == "known":
+            source.last_status = "unchanged"
+        elif result == "new":
+            source.last_error = f"{filename}: analizado correctamente."
+        source.last_checked = datetime.utcnow()
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        source = db.get(Source, source_id)
+        if source:
+            source.last_status, source.last_error = "error", f"{filename}: {str(exc)[:900]}"
+            source.last_checked = datetime.utcnow()
+            db.commit()
+        log.exception("Error analizando PDF subido %s", filename)
+    finally:
+        db.close()

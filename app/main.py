@@ -58,4 +58,4 @@ if ENABLE_COLLECT_API:
 
 @app.get("/")
 def root():
-    return {"app": "COMPRANTE", "status": "ok", "version": "modulo-5.5"}
+    return {"app": "COMPRANTE", "status": "ok", "version": "modulo-5.6"}

@@ -38,3 +38,7 @@ La base de datos se actualiza sola al arrancar (no hay que borrar nada en Neon).
 - La página índice también busca PDFs que no son enlaces <a> (botones de descarga, visores, iframes)
   y los PDFs que la página descarga por su cuenta.
 - Hasta 24 páginas por folleto (MAX_PAGES_PER_CATALOG). Se saltan revistas.
+
+## 5.6 Subir PDF desde el ordenador
+- POST /catalogs/upload (multipart: file, center_id, title). Se analiza en el servidor (Render),
+  que necesita GEMINI_API_KEY en sus variables de entorno. Script: subir_pdf.ps1

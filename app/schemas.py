@@ -2,7 +2,7 @@ from datetime import datetime, date
 from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
-SourceKind = Literal["catalog", "index", "web", "search"]
+SourceKind = Literal["catalog", "index", "web", "search", "upload"]
 
 
 # ----------------------------- Centros ------------------------------------

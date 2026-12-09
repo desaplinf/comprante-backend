@@ -182,6 +182,16 @@ def fetch_search_pages(url_template: str, queries: list[str]) -> dict[str, str]:
 
 # ------------------------------ Punto de entrada ---------------------------
 
+def catalog_from_pdf(data: bytes) -> CatalogData:
+    """Folleto PDF subido desde el ordenador."""
+    if data[:4] != b"%PDF":
+        raise RuntimeError("El fichero no es un PDF.")
+    images = pdf_to_images(data)
+    if not images:
+        raise RuntimeError("El PDF no tiene páginas.")
+    return CatalogData(images, _hash_images(images), "pdf:" + hashlib.sha256(data).hexdigest())
+
+
 def fetch_catalog(url: str) -> CatalogData:
     """PDF directo, imagen directa o página con el folleto (navegador)."""
     check_robots(url)

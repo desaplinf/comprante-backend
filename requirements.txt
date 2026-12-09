@@ -8,4 +8,5 @@ playwright
 pymupdf
 pillow
 python-dotenv
+python-multipart
 # anthropic   <- solo si usas LLM_PROVIDER=anthropic

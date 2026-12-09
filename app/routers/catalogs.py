@@ -1,12 +1,14 @@
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from ..database import get_db
-from ..models import Catalog, Offer
+from .. import config
+from ..models import Catalog, Center, Offer
+from ..services.collector import known_pdf, process_uploaded_pdf, upload_source
 from ..schemas import CatalogHistoryOut
 
 router = APIRouter(prefix="/catalogs", tags=["Historial de folletos"])
@@ -63,3 +65,40 @@ def forget(catalog_id: int, db: Session = Depends(get_db)):
         raise HTTPException(404, "Folleto no encontrado")
     db.delete(c)
     db.commit()
+
+
+MAX_PDF_MB = 60
+
+
+@router.post("/upload", status_code=202)
+async def upload_pdf(
+    background: BackgroundTasks,
+    file: UploadFile = File(..., description="Folleto en PDF"),
+    center_id: int = Form(..., description="Centro al que pertenece el folleto"),
+    title: str | None = Form(None, description="Título (opcional)"),
+    db: Session = Depends(get_db),
+):
+    """Sube un folleto PDF desde tu ordenador. Se analiza en segundo plano (unos minutos).
+
+    Si ese PDF ya se trató antes, no se vuelve a analizar.
+    """
+    error = config.provider_error()
+    if error:
+        raise HTTPException(400, error)
+    center = db.get(Center, center_id)
+    if not center:
+        raise HTTPException(404, "Centro no encontrado")
+    pdf = await file.read()
+    if len(pdf) > MAX_PDF_MB * 1024 * 1024:
+        raise HTTPException(413, f"El PDF supera {MAX_PDF_MB} MB.")
+    if pdf[:4] != b"%PDF":
+        raise HTTPException(422, "El fichero no es un PDF.")
+    known = known_pdf(db, pdf)
+    if known:
+        return {"status": "known", "catalog_id": known.id,
+                "message": f"Ese folleto ya se trató el {known.fetched_at:%d/%m/%Y} ({known.offers_found or 0} ofertas)."}
+    src = upload_source(db, center)
+    name = file.filename or "folleto.pdf"
+    background.add_task(process_uploaded_pdf, src.id, pdf, name, (title or f"{center.chain} · {name}")[:180])
+    return {"status": "queued", "source_id": src.id,
+            "message": f"Analizando {name} para {center.name}. Consulta el resultado en /sources o /catalogs."}
