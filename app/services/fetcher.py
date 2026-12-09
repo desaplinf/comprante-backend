@@ -1,5 +1,6 @@
 """Descarga catálogos (PDF, imágenes o páginas web) y los convierte en imágenes/texto."""
 import hashlib
+import re
 from dataclasses import dataclass, field
 
 import httpx
@@ -18,7 +19,12 @@ class PageImage:
 @dataclass
 class CatalogData:
     images: list[PageImage] = field(default_factory=list)
-    content_hash: str = ""
+    content_hash: str = ""     # hash de las imágenes descargadas
+    fingerprint: str = ""      # huella estable del folleto (para no tratarlo dos veces)
+
+
+def _hash_text(*parts: str) -> str:
+    return hashlib.sha256("\n".join(parts).encode()).hexdigest()
 
 
 def _hash_images(images: list[PageImage]) -> str:
@@ -75,10 +81,11 @@ def _prepare_page(page, url: str) -> None:
     )
 
 
-def _fetch_images_from_page(url: str) -> list[PageImage]:
+def _fetch_images_from_page(url: str) -> tuple[list[PageImage], list[str]]:
     from playwright.sync_api import sync_playwright
 
     images: list[PageImage] = []
+    used_urls: list[str] = []
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         context = browser.new_context(
@@ -103,6 +110,7 @@ def _fetch_images_from_page(url: str) -> list[PageImage]:
                     media = r.headers.get("content-type", "").split(";")[0].strip().lower()
                     if r.status_code == 200 and media in IMAGE_TYPES and len(r.content) < 4_800_000:
                         images.append(PageImage(r.content, media))
+                        used_urls.append(cand["src"].split("?")[0])
                 except httpx.HTTPError:
                     continue
 
@@ -117,7 +125,7 @@ def _fetch_images_from_page(url: str) -> list[PageImage]:
                 images.append(PageImage(shot, "image/png"))
                 y += 1400
         browser.close()
-    return images
+    return images, used_urls
 
 
 _IMAGES_JS = """() => Array.from(document.images)
@@ -142,6 +150,7 @@ def fetch_web_text(url: str) -> tuple[str, str]:
     """Texto visible de una web de ofertas (con las fotos de los productos) y su hash."""
     from playwright.sync_api import sync_playwright
 
+    check_robots(url)
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         context = browser.new_context(user_agent=config.USER_AGENT, locale="es-ES")
@@ -156,6 +165,7 @@ def fetch_search_pages(url_template: str, queries: list[str]) -> dict[str, str]:
     from urllib.parse import quote_plus
     from playwright.sync_api import sync_playwright
 
+    check_robots(url_template.replace("{q}", "leche"))
     result: dict[str, str] = {}
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
@@ -174,6 +184,7 @@ def fetch_search_pages(url_template: str, queries: list[str]) -> dict[str, str]:
 
 def fetch_catalog(url: str) -> CatalogData:
     """PDF directo, imagen directa o página con el folleto (navegador)."""
+    check_robots(url)
     try:
         with httpx.Client(follow_redirects=True, timeout=60, headers={"User-Agent": config.USER_AGENT}) as client:
             r = client.get(url)
@@ -181,14 +192,107 @@ def fetch_catalog(url: str) -> CatalogData:
         ctype = r.headers.get("content-type", "").split(";")[0].strip().lower()
         if "pdf" in ctype or r.content[:4] == b"%PDF":
             images = pdf_to_images(r.content)
-            return CatalogData(images, _hash_images(images))
+            return CatalogData(images, _hash_images(images), "pdf:" + hashlib.sha256(r.content).hexdigest())
         if ctype in IMAGE_TYPES:
             images = [PageImage(r.content, ctype)]
-            return CatalogData(images, _hash_images(images))
+            h = _hash_images(images)
+            return CatalogData(images, h, "img:" + h)
     except httpx.HTTPError:
         pass  # algunas webs bloquean descargas directas: probamos con el navegador
 
-    images = _fetch_images_from_page(url)
+    images, used_urls = _fetch_images_from_page(url)
     if not images:
         raise RuntimeError("No se encontraron páginas del folleto en esa URL.")
-    return CatalogData(images, _hash_images(images))
+    h = _hash_images(images)
+    # Las URLs de las páginas son más estables que los bytes (los servidores recomprimen las imágenes)
+    fingerprint = ("urls:" + _hash_text(*used_urls)) if used_urls else ("img:" + h)
+    return CatalogData(images, h, fingerprint)
+
+
+# ------------------------------ robots.txt ---------------------------------
+
+_ROBOTS: dict[str, object] = {}
+
+
+def allowed_by_robots(url: str) -> bool:
+    """Respeta robots.txt: si la web prohíbe la lectura automática de esa ruta, no se lee."""
+    from urllib.parse import urlsplit
+    from urllib.robotparser import RobotFileParser
+
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https"):
+        return True
+    base = f"{parts.scheme}://{parts.netloc}"
+    rp = _ROBOTS.get(base)
+    if rp is None:
+        rp = RobotFileParser()
+        try:
+            r = httpx.get(base + "/robots.txt", timeout=15, follow_redirects=True,
+                          headers={"User-Agent": config.USER_AGENT})
+            rp.parse(r.text.splitlines() if r.status_code == 200 else [])
+        except httpx.HTTPError:
+            rp.parse([])
+        _ROBOTS[base] = rp
+    return rp.can_fetch("*", url)
+
+
+def check_robots(url: str) -> None:
+    if not allowed_by_robots(url):
+        raise RuntimeError("Esta web no permite la lectura automática de esa página (robots.txt).")
+
+
+# ------------------------------ Índice de folletos -------------------------
+
+_LINKS_JS = """() => Array.from(document.querySelectorAll('a[href]')).map(a => ({
+    href: a.href,
+    text: ((a.innerText || '') + ' ' + (a.title || '') + ' ' + (a.getAttribute('aria-label') || '')
+           + ' ' + Array.from(a.querySelectorAll('img')).map(i => i.alt || '').join(' ')).trim().slice(0, 200)
+}))"""
+
+_FLYER_RE = re.compile(r"folleto|catalog|leaflet|flyer|revista|\.pdf(\?|$)", re.I)
+
+
+def discover_catalogs(index_url: str, chain: str) -> list[tuple[str, str]]:
+    """Abre la página de folletos de la cadena y devuelve [(url, título)] de cada folleto enlazado."""
+    from playwright.sync_api import sync_playwright
+
+    check_robots(index_url)
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(user_agent=config.USER_AGENT, locale="es-ES")
+        page = context.new_page()
+        _prepare_page(page, index_url)
+        links = page.evaluate(_LINKS_JS)
+        browser.close()
+
+    return filter_flyer_links(links, index_url, chain)
+
+
+def filter_flyer_links(links: list[dict], index_url: str, chain: str) -> list[tuple[str, str]]:
+    """Se queda con los enlaces que parecen folletos de la propia cadena."""
+    from urllib.parse import urlsplit
+
+    host = urlsplit(index_url).netloc.split(":")[0]
+    root = ".".join(host.split(".")[-2:])
+    skip = [w.strip().lower() for w in config.CATALOG_SKIP_WORDS.split(",") if w.strip()]
+    found: dict[str, str] = {}
+    base_index = index_url.split("#")[0].rstrip("/")
+    for link in links:
+        href = (link.get("href") or "").split("#")[0]
+        text = re.sub(r"\s+", " ", link.get("text") or "").strip()
+        if not href.startswith("http") or href.rstrip("/") == base_index:
+            continue
+        link_host = urlsplit(href).netloc.split(":")[0]
+        same_site = link_host.endswith(root)
+        if not _FLYER_RE.search(href) and not (same_site and _FLYER_RE.search(text)):
+            continue
+        if not same_site and not href.lower().split("?")[0].endswith(".pdf"):
+            continue  # solo folletos de la propia cadena (o PDF enlazados por ella)
+        low = (href + " " + text).lower()
+        if any(w in low for w in skip):
+            continue
+        title = text or href.rstrip("/").split("/")[-1]
+        found.setdefault(href, f"{chain} · {title}"[:180])
+        if len(found) >= config.MAX_CATALOGS_PER_INDEX:
+            break
+    return list(found.items())

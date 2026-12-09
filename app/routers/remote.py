@@ -13,12 +13,12 @@ router = APIRouter(prefix="/remote-collect", tags=["Recogida bajo demanda"])
 @router.post("")
 def remote_collect(
     kind: str = Query("all", pattern="^(all|offers|search)$",
-                      description="all = todo · offers = catálogos y webs · search = buscar Mi lista/Cesta en las webs"),
+                      description="all = todo · offers = folletos y webs · search = buscar Mi lista/Cesta en las webs"),
     force: bool = False,
     db: Session = Depends(get_db),
 ):
     """Lanza la recogida en GitHub Actions para los centros marcados."""
-    kinds = {"all": None, "offers": ["catalog", "web"], "search": ["search"]}[kind]
+    kinds = {"all": None, "offers": ["catalog", "index", "web"], "search": ["search"]}[kind]
     ids = active_source_ids(db, only_selected_centers=True, kinds=kinds)
     if not ids:
         raise HTTPException(404, "No hay fuentes activas de ese tipo en los centros marcados.")

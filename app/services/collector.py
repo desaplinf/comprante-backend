@@ -79,24 +79,37 @@ def _fmt(d: date | None) -> str:
 
 # ------------------------------- Catálogos ---------------------------------
 
-def _collect_catalog(db, source: Source, force: bool) -> None:
-    data = fetcher.fetch_catalog(source.url)
-    now = datetime.utcnow()
-    same = db.scalar(select(Catalog).where(Catalog.source_id == source.id, Catalog.content_hash == data.content_hash))
-    if same and not force:
-        same.last_seen = now
-        source.content_hash = data.content_hash
-        source.last_status, source.last_checked = "unchanged", now
-        return
+def find_known_catalog(db, data) -> Catalog | None:
+    """Busca el folleto en el historial (de cualquier fuente) por su huella o por el hash de sus imágenes."""
+    conds = [Catalog.content_hash == data.content_hash]
+    if data.fingerprint:
+        conds.append(Catalog.fingerprint == data.fingerprint)
+    return db.scalar(select(Catalog).where(or_(*conds)).order_by(Catalog.id.desc()))
 
+
+def _retire_others(db, source: Source, keep_id: int | None) -> None:
+    """La fuente publica ahora otro folleto: los anteriores sin fechas en vigor se ocultan (quedan en el historial)."""
+    today = date.today()
+    for old in source.catalogs:
+        if old.id == keep_id or old.status in ("replaced", "expired"):
+            continue
+        if old.valid_to is None or old.valid_to < today:
+            old.status = "replaced"
+
+
+def _read_pages(source: Source, data, page_numbers: list[int]) -> tuple[list[Offer], list[int]]:
+    """Pasa por la IA solo las páginas indicadas. Devuelve (ofertas, páginas que fallaron)."""
     provider = get_provider()
     offers: list[Offer] = []
-    errors = 0
-    for page_no, img in enumerate(data.images, start=1):
+    failed: list[int] = []
+    for page_no in page_numbers:
+        if page_no < 1 or page_no > len(data.images):
+            continue
+        img = data.images[page_no - 1]
         try:
             raws = provider.from_image(img.data, img.media_type, source.store)
         except Exception as exc:  # una página fallida no debe tirar todo el catálogo
-            errors += 1
+            failed.append(page_no)
             log.warning("  página %d falló: %s", page_no, exc)
             continue
         for raw in raws:
@@ -109,51 +122,156 @@ def _collect_catalog(db, source: Source, force: bool) -> None:
                 offer.thumb, offer.has_thumb = thumb, True
             offers.append(offer)
         log.info("  página %d/%d: %d ofertas acumuladas", page_no, len(data.images), len(offers))
-    if data.images and errors == len(data.images):
+    return offers, failed
+
+
+def _pages(text: str | None) -> list[int]:
+    return [int(x) for x in (text or "").split(",") if x.strip().isdigit()]
+
+
+def _collect_catalog(db, source: Source, force: bool) -> None:
+    """Fuente con la URL de un folleto concreto."""
+    _process_catalog(db, source, source.url, source.name, retire=True)
+
+
+def _process_catalog(db, source: Source, url: str, title_hint: str, retire: bool) -> str:
+    """Trata un folleto. Uno ya tratado NUNCA se vuelve a pasar por la IA (aunque se pida force).
+
+    Devuelve 'known', 'new', 'expired' o 'empty'.
+    """
+    data = fetcher.fetch_catalog(url)
+    now = datetime.utcnow()
+    today = date.today()
+
+    known = find_known_catalog(db, data)
+    if known is not None:
+        known.last_seen = now
+        known.times_seen = (known.times_seen or 1) + 1
+        if not known.fingerprint and data.fingerprint:
+            known.fingerprint = data.fingerprint
+        if known.status == "replaced" and (known.valid_to is None or known.valid_to >= today) \
+                and known.source_id == source.id:
+            known.status = "active"  # el folleto ha vuelto a publicarse: se vuelven a mostrar sus ofertas
+        if retire and known.source_id == source.id:
+            _retire_others(db, source, known.id)
+        retry = _pages(known.failed_pages)
+        if retry and known.status == "active":
+            log.info("'%s': reintentando solo las páginas %s", source.name, retry)
+            extra, still = _read_pages(source, data, retry)
+            for o in _dedupe(extra):
+                o.catalog_id = known.id
+                o.valid_from = o.valid_from or known.valid_from
+                o.valid_to = o.valid_to or known.valid_to
+                db.add(o)
+            known.offers_found = (known.offers_found or 0) + len(extra)
+            known.failed_pages = ",".join(map(str, still)) or None
+        source.content_hash = data.content_hash
+        source.last_status, source.last_checked = "unchanged", now
+        source.last_error = (f"Folleto ya tratado el {known.fetched_at:%d/%m/%Y} "
+                             f"({known.offers_found or 0} ofertas). No se vuelve a analizar.")
+        log.info("'%s': folleto ya tratado (catálogo %s), se omite", source.name, known.id)
+        return "known"
+
+    offers, failed = _read_pages(source, data, list(range(1, len(data.images) + 1)))
+    if data.images and len(failed) == len(data.images):
+        # No se guarda en el historial: se reintentará entero en la próxima recogida
         raise RuntimeError("Falló la interpretación de todas las páginas del folleto.")
+    if failed:
+        log.warning("'%s': fallaron las páginas %s; se reintentarán solo esas", source.name, failed)
 
     offers = _dedupe(offers)
-    if not offers:
-        raise RuntimeError("No se detectó ninguna oferta con precio en ese folleto.")
-
-    # Fechas del catálogo: las más repetidas en sus páginas
     valid_from = _most_common([o.valid_from for o in offers])
     valid_to = _most_common([o.valid_to for o in offers])
-    today = date.today()
-    if valid_to and valid_to < today:
-        source.content_hash = data.content_hash
-        source.last_status, source.last_checked = "expired", now
-        source.last_error = f"El folleto publicado ya caducó (hasta {_fmt(valid_to)}). No se guarda."
-        return
+    expired = bool(valid_to and valid_to < today)
 
-    # Los catálogos anteriores de esta fuente se quitan salvo que sigan en vigor según sus fechas
-    for old in list(source.catalogs):
-        if same is not None and old.id == same.id:
-            continue
-        if old.valid_to is None or old.valid_to < today:
-            db.delete(old)
-    if same is not None:
-        db.delete(same)  # se vuelve a crear (force)
-    db.flush()
-
-    title = source.name
+    title = title_hint
     if valid_from or valid_to:
-        title = f"{source.name} ({_fmt(valid_from)} - {_fmt(valid_to)})"
+        title = f"{title_hint} ({_fmt(valid_from)} - {_fmt(valid_to)})"
     catalog = Catalog(
-        source_id=source.id, center_id=source.center_id, title=title[:200], url=source.url,
+        source_id=source.id, center_id=source.center_id, title=title[:200], url=url[:500],
         valid_from=valid_from, valid_to=valid_to, pages=len(data.images),
-        content_hash=data.content_hash, fetched_at=now, last_seen=now,
+        content_hash=data.content_hash, fingerprint=data.fingerprint or None,
+        status="expired" if expired else "active", offers_found=len(offers), times_seen=1,
+        failed_pages=",".join(map(str, failed)) or None,
+        fetched_at=now, last_seen=now,
     )
     db.add(catalog)
     db.flush()
+    if retire:
+        _retire_others(db, source, catalog.id)
+    source.content_hash = data.content_hash
+    source.last_checked = now
+
+    if expired:
+        # Queda en el historial (no se volverá a analizar) pero sin ofertas
+        source.last_status = "expired"
+        source.last_error = f"El folleto publicado ya caducó (hasta {_fmt(valid_to)}). No se guardan ofertas."
+        return "expired"
+    if not offers:
+        source.last_status = "error"
+        source.last_error = "No se detectó ninguna oferta con precio en ese folleto (queda en el historial)."
+        return "empty"
+
     for o in offers:
         o.catalog_id = catalog.id
         o.valid_from = o.valid_from or valid_from
         o.valid_to = o.valid_to or valid_to
     db.add_all(offers)
-    source.content_hash = data.content_hash
-    source.last_status, source.last_checked = "ok", now
+    source.last_status, source.last_error = "ok", None
     log.info("'%s': catálogo %s con %d ofertas", source.name, title, len(offers))
+    return "new"
+
+
+# ------------------------------- Índice de folletos ------------------------
+
+def _collect_index(db, source: Source, force: bool) -> None:
+    """Página de la cadena que lista sus folletos: se tratan solo los que no están en el historial."""
+    links = fetcher.discover_catalogs(source.url, source.store)
+    now = datetime.utcnow()
+    today = date.today()
+    if not links:
+        raise RuntimeError("No se encontraron enlaces a folletos en esa página.")
+
+    urls = [u for u, _ in links]
+    by_url = {c.url: c for c in db.scalars(select(Catalog).where(Catalog.url.in_(urls))).all()}
+    counts = {"known": 0, "new": 0, "expired": 0, "empty": 0, "error": 0}
+    errors: list[str] = []
+    for url, title in links:
+        known = by_url.get(url)
+        if known is not None and not known.failed_pages:
+            # Ya está en el historial: ni se descarga
+            known.last_seen = now
+            known.times_seen = (known.times_seen or 1) + 1
+            if known.status == "replaced" and (known.valid_to is None or known.valid_to >= today):
+                known.status = "active"
+            counts["known"] += 1
+            continue
+        try:
+            counts[_process_catalog(db, source, url, title, retire=False)] += 1
+            db.commit()
+        except Exception as exc:
+            db.rollback()
+            counts["error"] += 1
+            errors.append(f"{title}: {str(exc)[:150]}")
+            log.warning("  folleto %s falló: %s", url, exc)
+
+    # Los folletos que la cadena ya no publica y no tienen fechas en vigor se ocultan
+    source = db.get(Source, source.id)
+    for c in source.catalogs:
+        if c.url not in urls and c.status not in ("replaced", "expired") \
+                and (c.valid_to is None or c.valid_to < today):
+            c.status = "replaced"
+
+    source.last_checked = now
+    summary = (f"{len(links)} folletos encontrados: {counts['new']} nuevos, {counts['known']} ya tratados, "
+               f"{counts['expired']} caducados, {counts['error'] + counts['empty']} con problemas.")
+    if counts["error"] == len(links):
+        source.last_status = "error"
+        source.last_error = summary + " " + " | ".join(errors)[:700]
+    else:
+        source.last_status = "ok" if counts["new"] else "unchanged"
+        source.last_error = summary + (" " + " | ".join(errors)[:500] if errors else "")
+    log.info("'%s': %s", source.name, summary)
 
 
 # ------------------------------- Webs --------------------------------------
@@ -233,6 +351,8 @@ def run_collection(source_id: int, force: bool = False) -> None:
 
         if source.kind == "catalog":
             _collect_catalog(db, source, force)
+        elif source.kind == "index":
+            _collect_index(db, source, force)
         elif source.kind == "search":
             _collect_search(db, source, force)
         else:
@@ -256,14 +376,15 @@ def run_collection_many(source_ids: list[int], force: bool = False) -> None:
 
 
 def purge_expired(db) -> int:
-    """Quita catálogos y ofertas cuya fecha de fin ya pasó."""
+    """Borra las ofertas caducadas. Los folletos caducados se quedan en el historial (status=expired)."""
     today = date.today()
-    n = 0
-    for cat in db.scalars(select(Catalog).where(Catalog.valid_to < today)).all():
-        db.delete(cat)
-        n += 1
+    for cat in db.scalars(select(Catalog).where(Catalog.valid_to < today, or_(
+            Catalog.status.is_(None), Catalog.status != "expired"))).all():
+        cat.status = "expired"
     db.flush()
-    n += db.query(Offer).filter(Offer.valid_to < today).delete(synchronize_session=False)
+    n = db.query(Offer).filter(Offer.valid_to < today).delete(synchronize_session=False)
+    expired_ids = select(Catalog.id).where(Catalog.status == "expired")
+    n += db.query(Offer).filter(Offer.catalog_id.in_(expired_ids)).delete(synchronize_session=False)
     db.commit()
     return n
 
@@ -276,6 +397,6 @@ def active_source_ids(db, only_selected_centers: bool = True, kinds: list[str] |
         )
     if kinds:
         stmt = stmt.where(Source.kind.in_(kinds))
-    # Primero catálogos y webs; los buscadores al final
+    # Primero folletos y webs; los buscadores al final
     rows = db.execute(stmt.add_columns(Source.kind)).all()
     return [r[0] for r in sorted(rows, key=lambda r: r[1] == "search")]

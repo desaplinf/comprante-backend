@@ -19,13 +19,14 @@ class Center(Base):
 
 
 class Source(Base):
-    """Origen de ofertas: catálogo (folleto), web de ofertas o buscador de la web ('search', URL con {q})."""
+    """Origen de ofertas: catalog (URL de un folleto), index (página que lista los folletos de la cadena),
+    web (página de ofertas) o search (buscador de la web con {q})."""
     __tablename__ = "sources"
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(100))
     store: Mapped[str] = mapped_column(String(100))      # cadena, ej: Carrefour
-    kind: Mapped[str] = mapped_column(String(20))        # "catalog" | "web" | "search"
+    kind: Mapped[str] = mapped_column(String(20))        # "catalog" | "index" | "web" | "search"
     url: Mapped[str] = mapped_column(String(500))
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     center_id: Mapped[int | None] = mapped_column(ForeignKey("centers.id"), nullable=True)
@@ -45,7 +46,11 @@ class Source(Base):
 
 
 class Catalog(Base):
-    """Un folleto concreto con sus fechas. Puede haber varios vigentes y futuros por centro."""
+    """Historial de folletos tratados. Un folleto ya tratado no se vuelve a pasar por la IA.
+
+    status: active (sus ofertas se muestran) | replaced (la fuente ya publica otro; se ocultan)
+            | expired (caducado; ofertas borradas, queda el registro).
+    """
     __tablename__ = "catalogs"
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -56,7 +61,12 @@ class Catalog(Base):
     valid_from: Mapped[date | None] = mapped_column(Date, nullable=True)
     valid_to: Mapped[date | None] = mapped_column(Date, nullable=True)
     pages: Mapped[int] = mapped_column(Integer, default=0)
-    content_hash: Mapped[str] = mapped_column(String(64), index=True)
+    content_hash: Mapped[str] = mapped_column(String(64), index=True)          # hash de las imágenes
+    fingerprint: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)  # huella estable
+    status: Mapped[str | None] = mapped_column(String(20), default="active", nullable=True)
+    offers_found: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    times_seen: Mapped[int | None] = mapped_column(Integer, default=1, nullable=True)
+    failed_pages: Mapped[str | None] = mapped_column(String(200), nullable=True)  # "3,7": se reintentan solo esas
     fetched_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     last_seen: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 

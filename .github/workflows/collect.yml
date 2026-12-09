@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       force:
-        description: "Forzar todas las fuentes (ignorar las que no han cambiado)"
+        description: "Forzar las webs. Los folletos ya tratados nunca se vuelven a analizar"
         type: boolean
         default: false
       sources:

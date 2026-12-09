@@ -6,7 +6,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 from .database import SessionLocal, ensure_schema
-from .routers import basket, centers, habituals, offers, remote, shopping, sources
+from .routers import basket, catalogs, centers, habituals, offers, remote, shopping, sources
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -37,6 +37,7 @@ app.add_middleware(
 protegido = [Depends(require_key)]
 app.include_router(centers.router, dependencies=protegido)
 app.include_router(sources.router, dependencies=protegido)
+app.include_router(catalogs.router, dependencies=protegido)
 app.include_router(offers.router, dependencies=protegido)
 app.include_router(habituals.router, dependencies=protegido)
 app.include_router(shopping.router, dependencies=protegido)
@@ -50,4 +51,4 @@ if ENABLE_COLLECT_API:
 
 @app.get("/")
 def root():
-    return {"app": "COMPRANTE", "status": "ok", "version": "modulo-5"}
+    return {"app": "COMPRANTE", "status": "ok", "version": "modulo-5.2"}

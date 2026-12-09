@@ -10,3 +10,15 @@ Rutas nuevas:
 
 Fuentes de tipo "search": URL del buscador de la web del centro con {q}, ej. https://tienda.es/buscar?q={q}
 La base de datos se actualiza sola al arrancar (no hay que borrar nada en Neon).
+
+## 5.1 Historial de folletos
+- Cada folleto tratado queda en la tabla catalogs (historial). Si vuelve a aparecer (misma huella),
+  NO se vuelve a pasar por la IA, aunque la recogida sea con force.
+- Si alguna página falló (p. ej. cupo de Gemini), en la siguiente recogida se reintentan SOLO esas páginas.
+- GET /catalogs = historial · DELETE /catalogs/{id} = olvidar un folleto mal leído para que se vuelva a analizar.
+
+## 5.2 Índices de folletos y robots.txt
+- Nuevo tipo de fuente "index": página oficial donde la cadena lista sus folletos.
+  En cada recogida se buscan folletos nuevos; los que ya están en el historial ni se descargan.
+- Se saltan folletos que no son de compra diaria (CATALOG_SKIP_WORDS: juguetes, decoración, electro...).
+- Se respeta robots.txt: si una web prohíbe la lectura automática, la fuente queda en error con ese aviso.

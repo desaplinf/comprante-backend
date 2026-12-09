@@ -2,7 +2,7 @@ from datetime import datetime, date
 from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
-SourceKind = Literal["catalog", "web", "search"]
+SourceKind = Literal["catalog", "index", "web", "search"]
 
 
 # ----------------------------- Centros ------------------------------------
@@ -70,7 +70,19 @@ class CatalogOut(BaseModel):
     valid_from: date | None
     valid_to: date | None
     pages: int
+    status: str | None = "active"
+    offers_found: int | None = None
+    times_seen: int | None = None
+    failed_pages: str | None = None
     fetched_at: datetime
+    last_seen: datetime | None = None
+
+
+class CatalogHistoryOut(CatalogOut):
+    source_id: int
+    center_id: int | None
+    source_name: str | None = None
+    offers_now: int = 0              # ofertas que siguen guardadas de este folleto
 
 
 class SourceOut(SourceBase):
