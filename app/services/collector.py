@@ -489,13 +489,19 @@ def process_uploaded_pdf(source_id: int, pdf: bytes, filename: str, title: str) 
         data = fetcher.catalog_from_pdf(pdf)
         result = _process_catalog(db, source, f"upload://{source.center_id}/{filename}"[:500], title,
                                   retire=False, data=data)
+        cat = known_pdf(db, pdf)
+        pending_pages = _pages(cat.failed_pages) if cat else []
         if result == "known":
             source.last_status = "unchanged"
         elif result == "new":
             source.last_error = f"{filename}: analizado correctamente."
+        if pending_pages:
+            source.last_error = (f"{filename}: {cat.offers_found or 0} ofertas; quedan las páginas "
+                                 f"{','.join(map(str, pending_pages))} (se reintentan en la próxima recogida). "
+                                 f"Motivo: {LAST_PAGE_ERROR}")[:1000]
         source.last_checked = datetime.utcnow()
         db.commit()
-        return True
+        return not pending_pages
     except Exception as exc:
         db.rollback()
         source = db.get(Source, source_id)
@@ -527,7 +533,8 @@ def process_repo_pdfs(folder: str = "uploads") -> int:
             if center is None:
                 log.warning("uploads: no existe el centro %s (%s)", pdf_path.parent.name, pdf_path.name)
                 continue
-            if known_pdf(db, pdf):
+            known = known_pdf(db, pdf)
+            if known and not known.failed_pages:
                 log.info("uploads: %s ya tratado, se omite", pdf_path.name)
                 continue
             src = upload_source(db, center)

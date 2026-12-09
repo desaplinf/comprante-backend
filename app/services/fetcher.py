@@ -37,13 +37,13 @@ def _hash_images(images: list[PageImage]) -> str:
 
 # ------------------------------- PDF ---------------------------------------
 
-def pdf_to_images(data: bytes) -> list[PageImage]:
+def pdf_to_images(data: bytes, max_pages: int | None = None) -> list[PageImage]:
     import fitz  # PyMuPDF (import perezoso)
 
     doc = fitz.open(stream=data, filetype="pdf")
     images: list[PageImage] = []
     for index, page in enumerate(doc):
-        if index >= config.MAX_PAGES_PER_CATALOG:
+        if index >= (max_pages or config.MAX_PAGES_PER_CATALOG):
             break
         rect = page.rect
         zoom = min(3.0, 1600 / max(rect.width, rect.height))
@@ -207,7 +207,7 @@ def catalog_from_pdf(data: bytes) -> CatalogData:
     """Folleto PDF subido desde el ordenador."""
     if data[:4] != b"%PDF":
         raise RuntimeError("El fichero no es un PDF.")
-    images = pdf_to_images(data)
+    images = pdf_to_images(data, config.MAX_PAGES_UPLOAD)
     if not images:
         raise RuntimeError("El PDF no tiene páginas.")
     return CatalogData(images, _hash_images(images), "pdf:" + hashlib.sha256(data).hexdigest())
