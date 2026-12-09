@@ -17,6 +17,10 @@ on:
         description: "Solo analizar los PDF subidos desde el ordenador"
         type: boolean
         default: false
+      diag_only:
+        description: "Solo imprimir el informe del estado"
+        type: boolean
+        default: false
 
 concurrency:
   group: recoger-ofertas
@@ -48,9 +52,11 @@ jobs:
           SOURCES: ${{ inputs.sources }}
           FORCE: ${{ inputs.force }}
           ONLY_UPLOADS: ${{ inputs.only_uploads }}
+          DIAG_ONLY: ${{ inputs.diag_only }}
         run: |
           ARGS=""
           if [ "$FORCE" = "true" ]; then ARGS="--force"; fi
           if [ "$ONLY_UPLOADS" = "true" ]; then ARGS="$ARGS --only-uploads"; fi
+          if [ "$DIAG_ONLY" = "true" ]; then ARGS="$ARGS --diag-only"; fi
           if [ -n "$SOURCES" ]; then ARGS="$ARGS --sources $SOURCES"; fi
           python -m app.collect_cli $ARGS

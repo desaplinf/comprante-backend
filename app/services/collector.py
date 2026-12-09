@@ -507,3 +507,34 @@ def process_uploaded_pdf(source_id: int, pdf: bytes, filename: str, title: str) 
         return False
     finally:
         db.close()
+
+
+def process_repo_pdfs(folder: str = "uploads") -> int:
+    """PDF dejados en uploads/<id_centro>/ del repositorio (los sube Claude). Ya tratados → se saltan."""
+    from pathlib import Path
+
+    base = Path(folder)
+    if not base.is_dir():
+        return 0
+    n = 0
+    for pdf_path in sorted(base.glob("*/*.pdf")):
+        if not pdf_path.parent.name.isdigit():
+            continue
+        pdf = pdf_path.read_bytes()
+        db = SessionLocal()
+        try:
+            center = db.get(Center, int(pdf_path.parent.name))
+            if center is None:
+                log.warning("uploads: no existe el centro %s (%s)", pdf_path.parent.name, pdf_path.name)
+                continue
+            if known_pdf(db, pdf):
+                log.info("uploads: %s ya tratado, se omite", pdf_path.name)
+                continue
+            src = upload_source(db, center)
+            source_id, title = src.id, f"{center.chain} · {pdf_path.stem}"[:180]
+        finally:
+            db.close()
+        log.info("uploads: analizando %s para el centro %s", pdf_path.name, pdf_path.parent.name)
+        process_uploaded_pdf(source_id, pdf, pdf_path.name, title)
+        n += 1
+    return n

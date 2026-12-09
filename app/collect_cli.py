@@ -4,6 +4,10 @@ Uso (en backend, con el entorno virtual activo):
     python -m app.collect_cli            # recoge lo que haya cambiado
     python -m app.collect_cli --force    # fuerza todas las fuentes
     python -m app.collect_cli --sources 3,5   # solo esas fuentes (lo usa la recogida bajo demanda)
+    python -m app.collect_cli --only-uploads  # solo PDF subidos (servidor o carpeta uploads/ del repo)
+    python -m app.collect_cli --diag-only     # solo imprime el informe
+
+Los PDF de la carpeta uploads/<id_centro>/ del repositorio también se analizan (una sola vez cada uno).
 """
 import asyncio
 import inspect
@@ -13,20 +17,35 @@ import sys
 from . import config
 from .database import SessionLocal, ensure_schema
 from .routers.centers import ensure_centers
-from .services.collector import active_source_ids, process_pending_uploads, purge_expired, run_collection_many
+from .diag import report
+from .services.collector import (active_source_ids, process_pending_uploads, process_repo_pdfs, purge_expired,
+                                 run_collection_many)
 
 log = logging.getLogger("collect_cli")
 
 
 def main() -> int:
+    try:
+        return _run()
+    finally:
+        try:
+            print(report(), flush=True)
+        except Exception as exc:  # el informe nunca debe romper la recogida
+            log.warning("No se pudo generar el informe: %s", exc)
+
+
+def _run() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+    ensure_schema()
+    if "--diag-only" in sys.argv:
+        return 0
 
     error = config.provider_error()
     if error:
         log.error(error)
         return 1
 
-    ensure_schema()
     force = "--force" in sys.argv
     wanted: list[int] = []
     if "--sources" in sys.argv:
@@ -35,7 +54,7 @@ def main() -> int:
         wanted = [int(x) for x in raw.split(",") if x.strip().isdigit()]
 
     # Primero los PDF subidos desde el ordenador
-    n = process_pending_uploads()
+    n = process_pending_uploads() + process_repo_pdfs()
     if n:
         log.info("PDF subidos tratados: %d", n)
     if "--only-uploads" in sys.argv:
