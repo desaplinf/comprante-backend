@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session, selectinload
 from ..database import get_db
 from ..models import ShoppingItem, Offer
 from ..schemas import (
-    ShoppingItemCreate, ShoppingItemUpdate, ShoppingItemOut,
+    ShoppingBulk, ShoppingItemCreate, ShoppingItemUpdate, ShoppingItemOut,
     ShoppingPlan, ShoppingRow, StoreTotal, CompareItem,
 )
 from ..services.basket_logic import candidates
@@ -54,6 +54,30 @@ def add_item(data: ShoppingItemCreate, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(item)
     return _out(item)
+
+
+@router.post("/bulk", response_model=list[ShoppingItemOut], status_code=201)
+def add_bulk(data: ShoppingBulk, db: Session = Depends(get_db)):
+    """Añade varias líneas (p. ej. 'Añadir últimas compras'). No duplica lo que ya está pendiente."""
+    pending = {i.group_key or group_key_for(None, i.product_key): i
+               for i in db.scalars(select(ShoppingItem).where(ShoppingItem.checked.is_(False))).all()}
+    result = []
+    for d in data.items:
+        key = normalize(d.name)
+        if not key:
+            continue
+        gkey = group_key_for(None, key)
+        item = pending.get(gkey)
+        if item is None:
+            item = ShoppingItem(name=d.name.strip(), product_key=key, group_key=gkey,
+                                quantity=d.quantity, note=d.note)
+            db.add(item)
+            pending[gkey] = item
+        result.append(item)
+    db.commit()
+    for item in result:
+        db.refresh(item)
+    return [_out(i) for i in result]
 
 
 @router.post("/from-offer/{offer_id}", response_model=ShoppingItemOut, status_code=201)

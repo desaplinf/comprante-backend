@@ -91,7 +91,7 @@ def _retire_others(db, source: Source, keep_id: int | None) -> None:
     """La fuente publica ahora otro folleto: los anteriores sin fechas en vigor se ocultan (quedan en el historial)."""
     today = date.today()
     for old in source.catalogs:
-        if old.id == keep_id or old.status in ("replaced", "expired"):
+        if old.id == keep_id or old.status in ("replaced", "expired", "ignored"):
             continue
         if old.valid_to is None or old.valid_to < today:
             old.status = "replaced"
@@ -230,7 +230,11 @@ def _collect_index(db, source: Source, force: bool) -> None:
     now = datetime.utcnow()
     today = date.today()
     if not links:
-        raise RuntimeError("No se encontraron enlaces a folletos en esa página.")
+        info = fetcher.LAST_INDEX
+        raise RuntimeError(
+            f"No se encontraron enlaces a folletos. Página leída: «{info.title}», "
+            f"{info.total_links} enlaces en total (si son muy pocos, la web bloquea el navegador automático)."
+        )
 
     urls = [u for u, _ in links]
     by_url = {c.url: c for c in db.scalars(select(Catalog).where(Catalog.url.in_(urls))).all()}
@@ -258,7 +262,7 @@ def _collect_index(db, source: Source, force: bool) -> None:
     # Los folletos que la cadena ya no publica y no tienen fechas en vigor se ocultan
     source = db.get(Source, source.id)
     for c in source.catalogs:
-        if c.url not in urls and c.status not in ("replaced", "expired") \
+        if c.url not in urls and c.status not in ("replaced", "expired", "ignored") \
                 and (c.valid_to is None or c.valid_to < today):
             c.status = "replaced"
 
@@ -379,7 +383,7 @@ def purge_expired(db) -> int:
     """Borra las ofertas caducadas. Los folletos caducados se quedan en el historial (status=expired)."""
     today = date.today()
     for cat in db.scalars(select(Catalog).where(Catalog.valid_to < today, or_(
-            Catalog.status.is_(None), Catalog.status != "expired"))).all():
+            Catalog.status.is_(None), Catalog.status.not_in(("expired", "ignored"))))).all():
         cat.status = "expired"
     db.flush()
     n = db.query(Offer).filter(Offer.valid_to < today).delete(synchronize_session=False)

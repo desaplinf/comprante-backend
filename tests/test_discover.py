@@ -35,3 +35,12 @@ def test_sin_duplicados_y_titulo():
     ]
     res = filter_flyer_links(links, "https://www.consum.es/folletos", "Consum")
     assert len(res) == 1 and res[0][1].startswith("Consum · ")
+
+
+def test_menu_sin_imagen_no_es_folleto():
+    links = [
+        {"href": "https://www.eroski.es/ofertas/vales-ahorro/", "text": "Vales Ahorro Folletos", "img": False},
+        {"href": "https://www.eroski.es/ofertas/semana/", "text": "Folleto de la semana", "img": True},
+    ]
+    urls = [u for u, _ in filter_flyer_links(links, "https://www.eroski.es/ofertas/catalogos-y-folletos/", "Eroski")]
+    assert urls == ["https://www.eroski.es/ofertas/semana/"]

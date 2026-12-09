@@ -6,8 +6,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from ..database import get_db
-from ..models import BasketItem, Center, Offer, ShoppingItem
-from ..schemas import BasketAdd, BasketItemOut, BasketLine, BasketPlan, BasketUpdate, CenterBasket
+from ..models import BasketItem, Center, Offer, Purchase, PurchaseItem, ShoppingItem
+from ..schemas import (BasketAdd, BasketItemOut, BasketLine, BasketPlan, BasketUpdate, CenterBasket,
+                       IdList, PurchaseOut)
 from ..services.basket_logic import candidates, line_cost
 from ..services.offerdata import group_key_for, offer_group, selected_center_ids, to_out, when_filter
 from ..services.text import normalize
@@ -81,6 +82,13 @@ def add_from_list(shopping_item_id: int, db: Session = Depends(get_db)):
     return _item_out(_add(db, s.name, s.quantity, s.group_key, shopping_item_id=s.id))
 
 
+@router.post("/from-shopping-selected", response_model=list[BasketItemOut], status_code=201)
+def add_selected_from_list(data: IdList, db: Session = Depends(get_db)):
+    """Botón 'Pasar a comprar' de Mi lista: copia los artículos seleccionados a la Cesta (siguen en Mi lista)."""
+    items = db.scalars(select(ShoppingItem).where(ShoppingItem.id.in_(data.ids or [-1]))).all()
+    return [_item_out(_add(db, s.name, s.quantity, s.group_key, shopping_item_id=s.id)) for s in items]
+
+
 @router.post("/from-shopping", response_model=list[BasketItemOut], status_code=201)
 def add_all_from_list(db: Session = Depends(get_db)):
     """Copia todo lo pendiente de Mi lista a la Cesta."""
@@ -126,6 +134,38 @@ def plan(db: Session = Depends(get_db)):
 
     Se ordena por: más artículos encontrados y, a igualdad, menor coste.
     """
+    return compute_plan(db)
+
+
+@router.post("/checkout", response_model=PurchaseOut, status_code=201)
+def checkout(center_id: int | None = None, keep_basket: bool = False, db: Session = Depends(get_db)):
+    """'Compra hecha': guarda la cesta en el historial (con el centro elegido o el recomendado) y la vacía."""
+    items = db.scalars(select(BasketItem).order_by(BasketItem.id)).all()
+    if not items:
+        raise HTTPException(422, "La cesta está vacía.")
+    p = compute_plan(db)
+    chosen = next((c for c in p.centers if c.center_id == center_id), None) if center_id else None
+    chosen = chosen or next((c for c in p.centers if c.recommended), None)
+    lines = {ln.basket_item_id: ln for ln in (chosen.lines if chosen else [])}
+    purchase = Purchase(center_id=chosen.center_id if chosen else None,
+                        center_name=chosen.center_name if chosen else None,
+                        total=chosen.total if chosen else None)
+    for it in items:
+        ln = lines.get(it.id)
+        purchase.items.append(PurchaseItem(
+            name=it.name, product_key=it.product_key, group_key=it.group_key, quantity=it.quantity,
+            cost=ln.cost if ln and ln.offer else None,
+            product_name=ln.offer.product_name if ln and ln.offer else None,
+        ))
+    db.add(purchase)
+    if not keep_basket:
+        db.query(BasketItem).delete()
+    db.commit()
+    db.refresh(purchase)
+    return purchase
+
+
+def compute_plan(db: Session) -> BasketPlan:
     items = db.scalars(select(BasketItem).order_by(BasketItem.id)).all()
     center_ids = selected_center_ids(db)
     centers = db.scalars(select(Center).where(Center.id.in_(center_ids))).all() if center_ids else []

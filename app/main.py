@@ -4,9 +4,10 @@ import secrets
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from .database import SessionLocal, ensure_schema
-from .routers import basket, catalogs, centers, habituals, offers, remote, shopping, sources
+from .routers import basket, catalogs, centers, habituals, offers, purchases, remote, shopping, sources
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -25,7 +26,12 @@ def require_key(x_api_key: str | None = Header(default=None)):
         raise HTTPException(status_code=401, detail="Clave de API no valida")
 
 
-app = FastAPI(title="COMPRANTE")
+class UTF8JSONResponse(JSONResponse):
+    """Indica charset=utf-8 para que PowerShell muestre bien los acentos."""
+    media_type = "application/json; charset=utf-8"
+
+
+app = FastAPI(title="COMPRANTE", default_response_class=UTF8JSONResponse)
 
 app.add_middleware(
     CORSMiddleware,
@@ -42,6 +48,7 @@ app.include_router(offers.router, dependencies=protegido)
 app.include_router(habituals.router, dependencies=protegido)
 app.include_router(shopping.router, dependencies=protegido)
 app.include_router(basket.router, dependencies=protegido)
+app.include_router(purchases.router, dependencies=protegido)
 app.include_router(remote.router, dependencies=protegido)
 
 if ENABLE_COLLECT_API:
@@ -51,4 +58,4 @@ if ENABLE_COLLECT_API:
 
 @app.get("/")
 def root():
-    return {"app": "COMPRANTE", "status": "ok", "version": "modulo-5.2"}
+    return {"app": "COMPRANTE", "status": "ok", "version": "modulo-5.4"}

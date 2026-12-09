@@ -49,7 +49,8 @@ class Catalog(Base):
     """Historial de folletos tratados. Un folleto ya tratado no se vuelve a pasar por la IA.
 
     status: active (sus ofertas se muestran) | replaced (la fuente ya publica otro; se ocultan)
-            | expired (caducado; ofertas borradas, queda el registro).
+            | expired (caducado; ofertas borradas, queda el registro)
+            | ignored (no es un folleto útil; no se vuelve a analizar y sus ofertas se ocultan).
     """
     __tablename__ = "catalogs"
 
@@ -151,3 +152,33 @@ class BasketItem(Base):
     offer_id: Mapped[int | None] = mapped_column(Integer, nullable=True)          # oferta elegida (si viene de Ofertas)
     shopping_item_id: Mapped[int | None] = mapped_column(Integer, nullable=True)  # si es copia de Mi lista
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class Purchase(Base):
+    """Compra hecha desde la Cesta (historial para 'Añadir últimas compras')."""
+    __tablename__ = "purchases"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    center_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    center_name: Mapped[str | None] = mapped_column(String(150), nullable=True)
+    total: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+    items: Mapped[list["PurchaseItem"]] = relationship(
+        back_populates="purchase", cascade="all, delete-orphan", order_by="PurchaseItem.id"
+    )
+
+
+class PurchaseItem(Base):
+    __tablename__ = "purchase_items"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    purchase_id: Mapped[int] = mapped_column(ForeignKey("purchases.id"))
+    name: Mapped[str] = mapped_column(String(200))
+    product_key: Mapped[str] = mapped_column(String(250))
+    group_key: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    quantity: Mapped[float] = mapped_column(Float, default=1)
+    cost: Mapped[float | None] = mapped_column(Float, nullable=True)
+    product_name: Mapped[str | None] = mapped_column(String(200), nullable=True)  # producto concreto comprado
+
+    purchase: Mapped[Purchase] = relationship(back_populates="items")

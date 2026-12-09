@@ -22,3 +22,14 @@ La base de datos se actualiza sola al arrancar (no hay que borrar nada en Neon).
   En cada recogida se buscan folletos nuevos; los que ya están en el historial ni se descargan.
 - Se saltan folletos que no son de compra diaria (CATALOG_SKIP_WORDS: juguetes, decoración, electro...).
 - Se respeta robots.txt: si una web prohíbe la lectura automática, la fuente queda en error con ese aviso.
+
+## 5.3 Mi lista y Cesta
+- POST /shopping/bulk (varias líneas) · POST /basket/from-shopping-selected {"ids": [...]} (Pasar a comprar)
+- POST /basket/checkout?center_id= ("Compra hecha": guarda en historial y vacía la cesta)
+- GET /purchases · GET /purchases/recent-items (Añadir últimas compras) · DELETE /purchases/{id}
+
+## 5.4
+- Se ignoran enlaces de menús/cabeceras/pies; los enlaces sin "folleto" en la URL solo valen si son tarjetas con imagen.
+- PATCH /catalogs/{id} {"status": "ignored"|"active"}: ignorar un folleto inútil (no se vuelve a analizar).
+- Si una página índice no da folletos, el error indica su título y cuántos enlaces tenía.
+- Respuestas con charset=utf-8 (acentos bien en PowerShell).

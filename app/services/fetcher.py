@@ -243,13 +243,25 @@ def check_robots(url: str) -> None:
 
 # ------------------------------ Índice de folletos -------------------------
 
-_LINKS_JS = """() => Array.from(document.querySelectorAll('a[href]')).map(a => ({
+_LINKS_JS = """() => Array.from(document.querySelectorAll('a[href]'))
+  .filter(a => !a.closest('nav, header, footer, [role=navigation], [role=banner], [role=contentinfo], [class*=menu], [class*=Menu], [class*=breadcrumb]'))
+  .map(a => ({
     href: a.href,
+    img: a.querySelector('img') !== null,
     text: ((a.innerText || '') + ' ' + (a.title || '') + ' ' + (a.getAttribute('aria-label') || '')
            + ' ' + Array.from(a.querySelectorAll('img')).map(i => i.alt || '').join(' ')).trim().slice(0, 200)
 }))"""
 
 _FLYER_RE = re.compile(r"folleto|catalog|leaflet|flyer|revista|\.pdf(\?|$)", re.I)
+
+
+class IndexInfo:
+    """Diagnóstico de la página índice (para saber si la web nos bloquea)."""
+    title: str = ""
+    total_links: int = 0
+
+
+LAST_INDEX = IndexInfo()
 
 
 def discover_catalogs(index_url: str, chain: str) -> list[tuple[str, str]]:
@@ -263,6 +275,8 @@ def discover_catalogs(index_url: str, chain: str) -> list[tuple[str, str]]:
         page = context.new_page()
         _prepare_page(page, index_url)
         links = page.evaluate(_LINKS_JS)
+        LAST_INDEX.title = (page.title() or "")[:120]
+        LAST_INDEX.total_links = len(links)
         browser.close()
 
     return filter_flyer_links(links, index_url, chain)
@@ -284,7 +298,8 @@ def filter_flyer_links(links: list[dict], index_url: str, chain: str) -> list[tu
             continue
         link_host = urlsplit(href).netloc.split(":")[0]
         same_site = link_host.endswith(root)
-        if not _FLYER_RE.search(href) and not (same_site and _FLYER_RE.search(text)):
+        # El enlace debe parecer un folleto por su URL, o ser una tarjeta con imagen y texto de folleto
+        if not _FLYER_RE.search(href) and not (same_site and link.get("img") and _FLYER_RE.search(text)):
             continue
         if not same_site and not href.lower().split("?")[0].endswith(".pdf"):
             continue  # solo folletos de la propia cadena (o PDF enlazados por ella)

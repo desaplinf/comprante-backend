@@ -1,4 +1,7 @@
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
@@ -28,6 +31,25 @@ def history(source_id: int | None = None, status: str | None = None, db: Session
         out.offers_now = counts.get(c.id, 0)
         result.append(out)
     return result
+
+
+class CatalogStatus(BaseModel):
+    status: Literal["active", "ignored"]
+
+
+@router.patch("/{catalog_id}", response_model=CatalogHistoryOut)
+def set_status(catalog_id: int, data: CatalogStatus, db: Session = Depends(get_db)):
+    """Marca un folleto como 'ignored' (no es útil: no se vuelve a analizar y se ocultan sus ofertas)
+    o lo vuelve a activar."""
+    c = db.get(Catalog, catalog_id)
+    if not c:
+        raise HTTPException(404, "Folleto no encontrado")
+    c.status = data.status
+    db.commit()
+    db.refresh(c)
+    out = CatalogHistoryOut.model_validate(c, from_attributes=True)
+    out.source_name = c.source.name if c.source else None
+    return out
 
 
 @router.delete("/{catalog_id}", status_code=204)

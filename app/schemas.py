@@ -280,3 +280,40 @@ class BasketPlan(BaseModel):
     items: list[BasketItemOut]
     centers: list[CenterBasket]          # recomendado primero, después el resto
     recommended_center_id: int | None
+
+
+# ----------------------- Historial de compras -----------------------
+
+class ShoppingBulk(BaseModel):
+    items: list[ShoppingItemCreate]
+
+
+class IdList(BaseModel):
+    ids: list[int]
+
+
+class PurchaseItemOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    name: str
+    quantity: float
+    cost: float | None
+    product_name: str | None
+
+
+class PurchaseOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    created_at: datetime
+    center_id: int | None
+    center_name: str | None
+    total: float | None
+    items: list[PurchaseItemOut]
+
+
+class RecentItem(BaseModel):
+    name: str
+    quantity: float
+    last_bought: datetime
+    times: int                       # veces comprado en esas compras
+    in_list: bool                    # ya está pendiente en Mi lista

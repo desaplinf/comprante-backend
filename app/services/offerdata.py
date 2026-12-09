@@ -50,7 +50,7 @@ def sort_value(o: Offer) -> tuple:
 def when_filter(when: str, today: date | None = None):
     """now = vigentes hoy; future = empiezan más adelante; all = vigentes + futuras."""
     today = today or date.today()
-    hidden = select(Catalog.id).where(Catalog.status.in_(("replaced", "expired")))
+    hidden = select(Catalog.id).where(Catalog.status.in_(("replaced", "expired", "ignored")))
     not_expired = and_(
         or_(Offer.valid_to.is_(None), Offer.valid_to >= today),
         or_(Offer.catalog_id.is_(None), Offer.catalog_id.not_in(hidden)),
