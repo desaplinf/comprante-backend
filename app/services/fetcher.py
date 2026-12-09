@@ -269,17 +269,54 @@ def discover_catalogs(index_url: str, chain: str) -> list[tuple[str, str]]:
     from playwright.sync_api import sync_playwright
 
     check_robots(index_url)
+    pdfs_red: list[str] = []
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         context = browser.new_context(user_agent=config.USER_AGENT, locale="es-ES")
         page = context.new_page()
+
+        def _on_response(resp):  # PDFs que la página descarga por su cuenta
+            try:
+                ctype = (resp.headers or {}).get("content-type", "")
+                if "pdf" in ctype or resp.url.lower().split("?")[0].endswith(".pdf"):
+                    pdfs_red.append(resp.url)
+            except Exception:
+                pass
+
+        page.on("response", _on_response)
         _prepare_page(page, index_url)
         links = page.evaluate(_LINKS_JS)
+        html = page.content()
         LAST_INDEX.title = (page.title() or "")[:120]
         LAST_INDEX.total_links = len(links)
         browser.close()
 
-    return filter_flyer_links(links, index_url, chain)
+    return filter_flyer_links(links + pdf_links_from_html(html, pdfs_red, index_url), index_url, chain)
+
+
+_PDF_IN_HTML = re.compile(r"""(?:(?:https?:)?//[^\s"'<>()]+?|/[^\s"'<>()/][^\s"'<>()]*?)\.pdf(?:\?[^\s"'<>()]*)?""", re.I)
+
+
+def pdf_links_from_html(html: str, extra: list[str] | None = None, base: str = "") -> list[dict]:
+    """PDFs que aparecen en el HTML (botones 'Descargar', visores, iframes) aunque no sean enlaces <a>."""
+    from urllib.parse import urljoin
+
+    out: list[dict] = []
+    seen: set[str] = set()
+    for m in _PDF_IN_HTML.finditer(html or ""):
+        url = m.group(0).replace("\\/", "/")
+        if url.startswith("//"):
+            url = "https:" + url
+        elif url.startswith("/"):
+            url = urljoin(base, url) if base else ""
+        if url.startswith("http") and url not in seen:
+            seen.add(url)
+            out.append({"href": url, "text": "", "img": False})
+    for url in extra or []:
+        if url not in seen:
+            seen.add(url)
+            out.append({"href": url, "text": "", "img": False})
+    return out
 
 
 def filter_flyer_links(links: list[dict], index_url: str, chain: str) -> list[tuple[str, str]]:

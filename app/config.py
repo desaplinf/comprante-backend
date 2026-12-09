@@ -19,14 +19,15 @@ ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5").strip()
 
 # Pausa entre peticiones (los planes gratuitos limitan las peticiones por minuto)
 REQUEST_DELAY_SECONDS = float(os.getenv("REQUEST_DELAY_SECONDS", "7"))
-MAX_PAGES_PER_CATALOG = int(os.getenv("MAX_PAGES_PER_CATALOG", "10"))
+MAX_PAGES_PER_CATALOG = int(os.getenv("MAX_PAGES_PER_CATALOG", "24"))
 
 MAX_CATALOGS_PER_INDEX = int(os.getenv("MAX_CATALOGS_PER_INDEX", "8"))
 # Folletos que no son de compra diaria y no se analizan (palabras en el título o la URL)
 CATALOG_SKIP_WORDS = os.getenv(
     "CATALOG_SKIP_WORDS",
     "juguete,decoraci,electro,moda,textil,bricolaje,jardin,muebles,tecnolog,informatic,viaje,"
-    "optica,gasolin,seguro,telefon,movil,deporte,libro,papeleria,escolar",
+    "optica,gasolin,seguro,telefon,movil,deporte,libro,papeleria,escolar,revista,entrenosotros,"
+    "vales-ahorro,cerrar-sesion,login",
 )
 MAX_SEARCH_ITEMS = int(os.getenv("MAX_SEARCH_ITEMS", "20"))   # artículos a buscar por web de centro
 

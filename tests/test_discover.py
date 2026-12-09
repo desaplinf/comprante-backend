@@ -44,3 +44,17 @@ def test_menu_sin_imagen_no_es_folleto():
     ]
     urls = [u for u, _ in filter_flyer_links(links, "https://www.eroski.es/ofertas/catalogos-y-folletos/", "Eroski")]
     assert urls == ["https://www.eroski.es/ofertas/semana/"]
+
+
+def test_pdfs_en_el_html():
+    from app.services.fetcher import pdf_links_from_html
+    html = '''<button data-url="https://www.consum.es/content/docs/20261120/folleto/CONSUM.3.E.0.pdf">Descargar</button>
+              <iframe src="/content/docs/20261120/folleto/CHARTER.3.E.0.pdf?v=2"></iframe>
+              <a href="https://www.consum.es/sites/default/files/2026-01/CONSUM_136_CAST.pdf">Revista</a>'''
+    links = pdf_links_from_html(html, ["https://cdn.consum.es/x/folleto.pdf"], "https://www.consum.es/folletos")
+    urls = [l["href"] for l in links]
+    assert "https://www.consum.es/content/docs/20261120/folleto/CONSUM.3.E.0.pdf" in urls
+    assert "https://www.consum.es/content/docs/20261120/folleto/CHARTER.3.E.0.pdf?v=2" in urls
+    assert "https://cdn.consum.es/x/folleto.pdf" in urls
+    res = [u for u, _ in filter_flyer_links(links, "https://www.consum.es/folletos", "Consum")]
+    assert "https://www.consum.es/sites/default/files/2026-01/CONSUM_136_CAST.pdf" in res  # sin texto no se sabe que es revista

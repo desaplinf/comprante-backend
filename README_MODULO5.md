@@ -33,3 +33,8 @@ La base de datos se actualiza sola al arrancar (no hay que borrar nada en Neon).
 - PATCH /catalogs/{id} {"status": "ignored"|"active"}: ignorar un folleto inútil (no se vuelve a analizar).
 - Si una página índice no da folletos, el error indica su título y cuántos enlaces tenía.
 - Respuestas con charset=utf-8 (acentos bien en PowerShell).
+
+## 5.5 PDFs de folletos
+- La página índice también busca PDFs que no son enlaces <a> (botones de descarga, visores, iframes)
+  y los PDFs que la página descarga por su cuenta.
+- Hasta 24 páginas por folleto (MAX_PAGES_PER_CATALOG). Se saltan revistas.
