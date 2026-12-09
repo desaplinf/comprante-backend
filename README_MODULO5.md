@@ -42,3 +42,7 @@ La base de datos se actualiza sola al arrancar (no hay que borrar nada en Neon).
 ## 5.6 Subir PDF desde el ordenador
 - POST /catalogs/upload (multipart: file, center_id, title). Se analiza en el servidor (Render),
   que necesita GEMINI_API_KEY en sus variables de entorno. Script: subir_pdf.ps1
+
+## 5.7
+- Folletos que son páginas web (Aldi): se lee primero el texto (1 llamada a la IA); si da 8+ ofertas no se leen las imágenes.
+- Páginas de PDF convertidas a JPEG (menos memoria en Render).

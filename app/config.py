@@ -21,6 +21,7 @@ ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5").strip()
 REQUEST_DELAY_SECONDS = float(os.getenv("REQUEST_DELAY_SECONDS", "7"))
 MAX_PAGES_PER_CATALOG = int(os.getenv("MAX_PAGES_PER_CATALOG", "24"))
 
+MIN_TEXT_OFFERS = int(os.getenv("MIN_TEXT_OFFERS", "8"))   # si el texto da tantas ofertas, no se leen imágenes
 MAX_CATALOGS_PER_INDEX = int(os.getenv("MAX_CATALOGS_PER_INDEX", "8"))
 # Folletos que no son de compra diaria y no se analizan (palabras en el título o la URL)
 CATALOG_SKIP_WORDS = os.getenv(

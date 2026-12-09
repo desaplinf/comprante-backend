@@ -173,8 +173,22 @@ def _process_catalog(db, source: Source, url: str, title_hint: str, retire: bool
         log.info("'%s': folleto ya tratado (catálogo %s), se omite", source.name, known.id)
         return "known"
 
-    offers, failed = _read_pages(source, data, list(range(1, len(data.images) + 1)))
-    if data.images and len(failed) == len(data.images):
+    # Folletos que son páginas web con la lista de productos (p. ej. Aldi): primero el texto (1 llamada)
+    text_offers: list[Offer] = []
+    if len(data.page_text) > 500:
+        try:
+            raws = get_provider().from_text(data.page_text, source.store, extractor.FLYER_PAGE_HINT)
+            text_offers = [o for o in (build_offer(r, source) for r in raws) if o]
+            log.info("  texto de la página: %d ofertas", len(text_offers))
+        except Exception as exc:
+            log.warning("  lectura del texto de la página falló: %s", exc)
+
+    if len(text_offers) >= config.MIN_TEXT_OFFERS:
+        offers, failed = text_offers, []
+    else:
+        offers, failed = _read_pages(source, data, list(range(1, len(data.images) + 1)))
+        offers = text_offers + offers
+    if data.images and len(failed) == len(data.images) and not text_offers:
         # No se guarda en el historial: se reintentará entero en la próxima recogida
         raise RuntimeError("Falló la interpretación de todas las páginas del folleto.")
     if failed:

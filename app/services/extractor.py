@@ -34,6 +34,10 @@ def user_text(store: str, extra: str = "") -> str:
     return f"{base} {extra}".strip()
 
 
+FLYER_PAGE_HINT = ("Es la página web de un folleto de ofertas. Extrae todos los productos con precio "
+                   "y las fechas de validez del folleto.")
+
+
 def search_hint(query: str) -> str:
     return (f"Es una página de resultados de búsqueda de '{query}'. Devuelve como máximo 5 productos "
             f"que sean realmente '{query}' (los más baratos), con generic_name='{query.lower()}'.")

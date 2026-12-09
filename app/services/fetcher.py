@@ -21,6 +21,7 @@ class CatalogData:
     images: list[PageImage] = field(default_factory=list)
     content_hash: str = ""     # hash de las imágenes descargadas
     fingerprint: str = ""      # huella estable del folleto (para no tratarlo dos veces)
+    page_text: str = ""        # texto de la página (folletos que son webs con la lista de productos)
 
 
 def _hash_text(*parts: str) -> str:
@@ -45,13 +46,26 @@ def pdf_to_images(data: bytes) -> list[PageImage]:
         if index >= config.MAX_PAGES_PER_CATALOG:
             break
         rect = page.rect
-        zoom = min(3.0, 1800 / max(rect.width, rect.height))
-        png = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom)).tobytes("png")
-        if len(png) > 4_500_000:  # límite de imagen de la API: 5 MB
-            png = page.get_pixmap(matrix=fitz.Matrix(zoom * 0.6, zoom * 0.6)).tobytes("png")
-        images.append(PageImage(png, "image/png"))
+        zoom = min(3.0, 1600 / max(rect.width, rect.height))
+        images.append(_page_jpeg(page, zoom, fitz))
     doc.close()
     return images
+
+
+def _page_jpeg(page, zoom: float, fitz) -> PageImage:
+    """Página del PDF como JPEG (ocupa ~5 veces menos que PNG: menos memoria en el servidor)."""
+    from io import BytesIO
+    from PIL import Image
+
+    for factor in (1.0, 0.7, 0.5):
+        pix = page.get_pixmap(matrix=fitz.Matrix(zoom * factor, zoom * factor), alpha=False)
+        img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+        out = BytesIO()
+        img.save(out, "JPEG", quality=85, optimize=True)
+        data = out.getvalue()
+        if len(data) < 4_500_000:  # límite de imagen de la API: 5 MB
+            return PageImage(data, "image/jpeg")
+    return PageImage(data, "image/jpeg")
 
 
 # ------------------------------ Navegador ----------------------------------
@@ -81,7 +95,7 @@ def _prepare_page(page, url: str) -> None:
     )
 
 
-def _fetch_images_from_page(url: str) -> tuple[list[PageImage], list[str]]:
+def _fetch_images_from_page(url: str) -> tuple[list[PageImage], list[str], str]:
     from playwright.sync_api import sync_playwright
 
     images: list[PageImage] = []
@@ -93,6 +107,13 @@ def _fetch_images_from_page(url: str) -> tuple[list[PageImage], list[str]]:
         )
         page = context.new_page()
         _prepare_page(page, url)
+        try:
+            text = page.inner_text("body").strip()[:55_000]
+            imgs = page.evaluate(_IMAGES_JS)
+            if imgs:
+                text += "\n\nIMAGENES (texto alternativo -> url):\n" + "\n".join(imgs)[:15_000]
+        except Exception:
+            text = ""
 
         candidates = page.evaluate(
             """() => Array.from(document.images)
@@ -125,7 +146,7 @@ def _fetch_images_from_page(url: str) -> tuple[list[PageImage], list[str]]:
                 images.append(PageImage(shot, "image/png"))
                 y += 1400
         browser.close()
-    return images, used_urls
+    return images, used_urls, text
 
 
 _IMAGES_JS = """() => Array.from(document.images)
@@ -210,13 +231,13 @@ def fetch_catalog(url: str) -> CatalogData:
     except httpx.HTTPError:
         pass  # algunas webs bloquean descargas directas: probamos con el navegador
 
-    images, used_urls = _fetch_images_from_page(url)
-    if not images:
+    images, used_urls, text = _fetch_images_from_page(url)
+    if not images and len(text) < 300:
         raise RuntimeError("No se encontraron páginas del folleto en esa URL.")
-    h = _hash_images(images)
+    h = _hash_images(images) if images else hashlib.sha256(text.encode()).hexdigest()
     # Las URLs de las páginas son más estables que los bytes (los servidores recomprimen las imágenes)
     fingerprint = ("urls:" + _hash_text(*used_urls)) if used_urls else ("img:" + h)
-    return CatalogData(images, h, fingerprint)
+    return CatalogData(images, h, fingerprint, text)
 
 
 # ------------------------------ robots.txt ---------------------------------
