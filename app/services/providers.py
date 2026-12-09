@@ -6,7 +6,7 @@ import time
 import httpx
 
 from .. import config
-from .extractor import SYSTEM_PROMPT, parse_json_array, user_text
+from .extractor import CLASSIFY_PROMPT, SYSTEM_PROMPT, parse_json_array, user_text
 
 log = logging.getLogger("comprante.providers")
 
@@ -28,6 +28,10 @@ class Provider:
     def from_text(self, text: str, store: str, extra: str = "") -> list[dict]:
         raise NotImplementedError
 
+    def classify(self, items: list[tuple[int, str]]) -> list[dict]:
+        """[(id, nombre)] -> [{"id": .., "category": ..}]"""
+        raise NotImplementedError
+
 
 # ------------------------------- Gemini (gratis) ----------------------------
 
@@ -37,10 +41,10 @@ class GeminiProvider(Provider):
     def __init__(self) -> None:
         self.min_interval = config.REQUEST_DELAY_SECONDS
 
-    def _call(self, parts: list[dict]) -> list[dict]:
+    def _call(self, parts: list[dict], system: str = SYSTEM_PROMPT) -> list[dict]:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{config.GEMINI_MODEL}:generateContent"
         body = {
-            "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+            "systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": parts}],
             "generationConfig": {
                 "temperature": 0,
@@ -69,6 +73,10 @@ class GeminiProvider(Provider):
                 return []
             return parse_json_array("".join(p.get("text", "") for p in parts_out))
         raise RuntimeError("Gemini no responde por límite de uso. Inténtalo de nuevo más tarde.")
+
+    def classify(self, items: list[tuple[int, str]]) -> list[dict]:
+        listado = "\n".join(f"{i}: {n}" for i, n in items)
+        return self._call([{"text": listado}], system=CLASSIFY_PROMPT)
 
     def from_image(self, data: bytes, media_type: str, store: str) -> list[dict]:
         b64 = base64.standard_b64encode(data).decode()

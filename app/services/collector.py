@@ -558,3 +558,43 @@ def process_repo_pdfs(folder: str = "uploads") -> int:
         process_uploaded_pdf(source_id, pdf, pdf_path.name, title)
         n += 1
     return n
+
+
+def reclassify_offers(batch: int = 120) -> int:
+    """Vuelve a asignar la categoría (con la IA) a las ofertas vigentes con categoría genérica o antigua."""
+    from .extractor import CATEGORIES
+
+    db = SessionLocal()
+    try:
+        rows = db.execute(select(Offer.id, Offer.product_name, Offer.category).where(
+            or_(Offer.valid_to.is_(None), Offer.valid_to >= date.today()))).all()
+    finally:
+        db.close()
+    todo = [(i, n) for i, n, c in rows if (c or "").strip().lower() not in CATEGORIES or (c or "").lower() == "otros"]
+    if not todo:
+        return 0
+    provider = get_provider()
+    changed = 0
+    for k in range(0, len(todo), batch):
+        part = todo[k:k + batch]
+        try:
+            result = provider.classify(part)
+        except NotImplementedError:
+            log.warning("El proveedor de IA no permite reclasificar")
+            return changed
+        except Exception as exc:
+            log.warning("Reclasificación falló: %s", exc)
+            continue
+        cats = {int(r["id"]): str(r.get("category", "")).strip().lower()
+                for r in result if isinstance(r, dict) and str(r.get("id", "")).isdigit()}
+        db = SessionLocal()
+        try:
+            for oid, cat in cats.items():
+                if cat in CATEGORIES:
+                    db.query(Offer).filter(Offer.id == oid).update({Offer.category: cat})
+                    changed += 1
+            db.commit()
+        finally:
+            db.close()
+        log.info("Reclasificadas %d/%d ofertas", min(k + batch, len(todo)), len(todo))
+    return changed

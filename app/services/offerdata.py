@@ -1,7 +1,9 @@
 """Cálculos comunes sobre ofertas: agrupación, promociones, vigencia y salida para la app."""
 from datetime import date
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
+
+from .. import config
 
 from ..models import Catalog, Center, Offer
 from .matching import significant_tokens
@@ -54,6 +56,7 @@ def when_filter(when: str, today: date | None = None):
     not_expired = and_(
         or_(Offer.valid_to.is_(None), Offer.valid_to >= today),
         or_(Offer.catalog_id.is_(None), Offer.catalog_id.not_in(hidden)),
+        category_allowed(),
     )
     started = or_(Offer.valid_from.is_(None), Offer.valid_from <= today)
     if when == "future":
@@ -61,6 +64,13 @@ def when_filter(when: str, today: date | None = None):
     if when == "all":
         return not_expired
     return and_(not_expired, started)
+
+
+def category_allowed():
+    """Excluye las categorías que no interesan (electrónica, juguetes...)."""
+    if not config.EXCLUDED_CATEGORIES:
+        return Offer.id.is_not(None)
+    return or_(Offer.category.is_(None), func.lower(Offer.category).not_in(config.EXCLUDED_CATEGORIES))
 
 
 def selected_center_ids(db) -> list[int]:

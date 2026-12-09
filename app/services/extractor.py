@@ -10,7 +10,7 @@ Cada elemento tiene exactamente estas claves:
 - "product_name": nombre del producto tal como aparece (string)
 - "generic_name": nombre genérico corto en minúsculas, sin marca ni tamaño (ej. "leche entera", "aceite de oliva virgen extra", "pechuga de pollo")
 - "brand": marca o null
-- "category": categoría corta en español (fruta y verdura, carne, pescado, lácteos, panadería, bebidas, limpieza, higiene, congelados, despensa, otros)
+- "category": UNA de estas: fruta y verdura, carne, pescado, charcutería, lácteos, panadería, bebidas, despensa, congelados, limpieza, higiene, bebé, mascotas, hogar, textil, electrónica, informática, videojuegos, juguetes, otros
 - "price": precio de UNA unidad/envase, número con punto decimal (ej. 2.49). NO apliques 2x1, 3x2 ni "2ª unidad": pon el precio de una sola unidad
 - "original_price": precio anterior tachado o null
 - "pack_count": número de envases si es un pack (ej. 6 en "pack 6 x 1 L"), o null
@@ -33,6 +33,19 @@ def user_text(store: str, extra: str = "") -> str:
     base = f"Tienda: {store}. Fecha de hoy: {date.today().isoformat()}."
     return f"{base} {extra}".strip()
 
+
+CATEGORIES = ["fruta y verdura", "carne", "pescado", "charcutería", "lácteos", "panadería", "bebidas",
+              "despensa", "congelados", "limpieza", "higiene", "bebé", "mascotas", "hogar", "textil",
+              "electrónica", "informática", "videojuegos", "juguetes", "otros"]
+
+CLASSIFY_PROMPT = (
+    "Clasifica productos de supermercado español. Recibirás líneas 'id: nombre del producto'. "
+    "Devuelve SOLO un array JSON con un objeto por línea: {\"id\": número, \"category\": categoría}. "
+    "La categoría debe ser exactamente una de: " + ", ".join(CATEGORIES) + ". "
+    "Televisores, auriculares, altavoces, móviles, electrodomésticos pequeños y cámaras son 'electrónica'; "
+    "ordenadores, tablets, impresoras y accesorios son 'informática'; consolas y juegos de consola son "
+    "'videojuegos'; muñecos, juegos de mesa y juguetes son 'juguetes'."
+)
 
 FLYER_PAGE_HINT = ("Es la página web de un folleto de ofertas. Extrae todos los productos con precio "
                    "y las fechas de validez del folleto.")

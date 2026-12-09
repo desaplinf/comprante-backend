@@ -29,6 +29,11 @@ def report() -> str:
         for c in db.scalars(select(Catalog).order_by(Catalog.id)).all():
             lines.append(f"  {c.id} | {c.status} | {c.offers_found} | {c.pages} | {c.failed_pages or ''} | "
                          f"{c.valid_from}-{c.valid_to} | {c.title[:90]}")
+        lines.append("--- CATEGORÍAS (ofertas no caducadas): categoría | nº")
+        for cat, n in db.execute(select(Offer.category, func.count(Offer.id))
+                                 .where((Offer.valid_to.is_(None)) | (Offer.valid_to >= date.today()))
+                                 .group_by(Offer.category).order_by(func.count(Offer.id).desc())).all():
+            lines.append(f"  {cat} | {n}")
         pend = db.scalars(select(PendingUpload).order_by(PendingUpload.id)).all()
         lines.append(f"--- PDF EN ESPERA: {len(pend)}")
         for p in pend:

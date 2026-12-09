@@ -6,6 +6,7 @@ Uso (en backend, con el entorno virtual activo):
     python -m app.collect_cli --sources 3,5   # solo esas fuentes (lo usa la recogida bajo demanda)
     python -m app.collect_cli --only-uploads  # solo PDF subidos (servidor o carpeta uploads/ del repo)
     python -m app.collect_cli --diag-only     # solo imprime el informe
+    python -m app.collect_cli --reclassify    # vuelve a asignar categorías con la IA
 
 Los PDF de la carpeta uploads/<id_centro>/ del repositorio también se analizan (una sola vez cada uno).
 """
@@ -19,7 +20,7 @@ from .database import SessionLocal, ensure_schema
 from .routers.centers import ensure_centers
 from .diag import report
 from .services.collector import (active_source_ids, process_pending_uploads, process_repo_pdfs, purge_expired,
-                                 run_collection_many)
+                                 reclassify_offers, run_collection_many)
 
 log = logging.getLogger("collect_cli")
 
@@ -52,6 +53,10 @@ def _run() -> int:
         i = sys.argv.index("--sources")
         raw = sys.argv[i + 1] if i + 1 < len(sys.argv) else ""
         wanted = [int(x) for x in raw.split(",") if x.strip().isdigit()]
+
+    if "--reclassify" in sys.argv:
+        log.info("Ofertas reclasificadas: %d", reclassify_offers())
+        return 0
 
     # Primero los PDF subidos desde el ordenador
     n = process_pending_uploads() + process_repo_pdfs()
