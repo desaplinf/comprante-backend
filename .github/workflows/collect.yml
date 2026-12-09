@@ -9,6 +9,14 @@ on:
         description: "Forzar todas las fuentes (ignorar las que no han cambiado)"
         type: boolean
         default: false
+      sources:
+        description: "IDs de fuentes separados por comas (vacio = todas las de los centros marcados)"
+        type: string
+        default: ""
+
+concurrency:
+  group: recoger-ofertas
+  cancel-in-progress: false
 
 jobs:
   collect:
@@ -33,4 +41,10 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           LLM_PROVIDER: gemini
-        run: python -m app.collect_cli ${{ inputs.force && '--force' || '' }}
+          SOURCES: ${{ inputs.sources }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          ARGS=""
+          if [ "$FORCE" = "true" ]; then ARGS="--force"; fi
+          if [ -n "$SOURCES" ]; then ARGS="$ARGS --sources $SOURCES"; fi
+          python -m app.collect_cli $ARGS

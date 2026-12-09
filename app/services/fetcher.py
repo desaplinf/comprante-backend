@@ -120,19 +120,54 @@ def _fetch_images_from_page(url: str) -> list[PageImage]:
     return images
 
 
+_IMAGES_JS = """() => Array.from(document.images)
+    .filter(i => (i.currentSrc || i.src || '').startsWith('http') && i.naturalWidth >= 80 && (i.alt || '').trim().length > 3)
+    .slice(0, 250)
+    .map(i => (i.alt || '').trim().slice(0, 120) + ' -> ' + (i.currentSrc || i.src))"""
+
+
+def _page_text(page, url: str) -> str:
+    _prepare_page(page, url)
+    text = page.inner_text("body").strip()[:55_000]
+    try:
+        imgs = page.evaluate(_IMAGES_JS)
+    except Exception:
+        imgs = []
+    if imgs:
+        text += "\n\nIMAGENES (texto alternativo -> url):\n" + "\n".join(imgs)[:15_000]
+    return text
+
+
 def fetch_web_text(url: str) -> tuple[str, str]:
-    """Texto visible de una web de ofertas y su hash."""
+    """Texto visible de una web de ofertas (con las fotos de los productos) y su hash."""
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         context = browser.new_context(user_agent=config.USER_AGENT, locale="es-ES")
         page = context.new_page()
-        _prepare_page(page, url)
-        text = page.inner_text("body")
+        text = _page_text(page, url)
         browser.close()
-    text = text.strip()[:60_000]
     return text, hashlib.sha256(text.encode()).hexdigest()
+
+
+def fetch_search_pages(url_template: str, queries: list[str]) -> dict[str, str]:
+    """Abre el buscador de la web del centro para cada artículo. Devuelve {consulta: texto}."""
+    from urllib.parse import quote_plus
+    from playwright.sync_api import sync_playwright
+
+    result: dict[str, str] = {}
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(user_agent=config.USER_AGENT, locale="es-ES")
+        page = context.new_page()
+        for q in queries:
+            try:
+                result[q] = _page_text(page, url_template.replace("{q}", quote_plus(q)))
+            except Exception:
+                continue
+        browser.close()
+    return result
 
 
 # ------------------------------ Punto de entrada ---------------------------

@@ -1,10 +1,13 @@
+import logging
 import os
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker, DeclarativeBase
 
 from . import config  # noqa: F401  (carga backend/.env antes de leer DATABASE_URL)
+
+log = logging.getLogger("comprante.db")
 
 
 def _database_url() -> str:
@@ -48,3 +51,25 @@ def get_db():
         yield db
     finally:
         db.close()
+
+
+def ensure_schema() -> None:
+    """Crea las tablas nuevas y añade las columnas nuevas a las tablas que ya existían.
+
+    Así no hay que borrar la base de datos de Neon al actualizar.
+    """
+    from . import models  # noqa: F401  (registra los modelos)
+
+    Base.metadata.create_all(bind=engine)
+    insp = inspect(engine)
+    with engine.begin() as conn:
+        for table in Base.metadata.sorted_tables:
+            if not insp.has_table(table.name):
+                continue
+            existing = {c["name"] for c in insp.get_columns(table.name)}
+            for col in table.columns:
+                if col.name in existing:
+                    continue
+                ddl = col.type.compile(dialect=engine.dialect)
+                conn.execute(text(f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" {ddl}'))
+                log.info("Añadida columna %s.%s", table.name, col.name)

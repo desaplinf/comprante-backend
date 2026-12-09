@@ -2,8 +2,8 @@ from collections import defaultdict
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select, or_
-from sqlalchemy.orm import Session
+from sqlalchemy import select
+from sqlalchemy.orm import Session, selectinload
 
 from ..database import get_db
 from ..models import ShoppingItem, Offer
@@ -11,16 +11,36 @@ from ..schemas import (
     ShoppingItemCreate, ShoppingItemUpdate, ShoppingItemOut,
     ShoppingPlan, ShoppingRow, StoreTotal, CompareItem,
 )
-from ..services.matching import significant_tokens, rank_offers
+from ..services.basket_logic import candidates
+from ..services.offerdata import group_key_for, offer_group, selected_center_ids, sort_value, to_out, when_filter
 from ..services.text import normalize
 
-router = APIRouter(prefix="/shopping", tags=["Lista de la compra"])
+router = APIRouter(prefix="/shopping", tags=["Mi lista"])
+
+
+def _offers_now(db: Session) -> list[Offer]:
+    stmt = select(Offer).options(
+        selectinload(Offer.catalog), selectinload(Offer.center), selectinload(Offer.source)
+    ).where(when_filter("now"), Offer.center_id.in_(selected_center_ids(db)))
+    return list(db.scalars(stmt).all())
+
+
+def _out(item: ShoppingItem, offers: list[Offer] | None = None, today: date | None = None) -> ShoppingItemOut:
+    out = ShoppingItemOut.model_validate(item)
+    if offers:
+        found = candidates(item.group_key, item.product_key, offers)
+        if found:
+            out.best = to_out(found[0], today)
+    return out
 
 
 @router.get("", response_model=list[ShoppingItemOut])
-def list_items(db: Session = Depends(get_db)):
-    """Tu lista: primero lo pendiente, después lo ya marcado como comprado."""
-    return db.scalars(select(ShoppingItem).order_by(ShoppingItem.checked, ShoppingItem.id)).all()
+def list_items(with_offers: bool = True, db: Session = Depends(get_db)):
+    """Mi lista (pendiente primero). Con with_offers=true incluye la mejor oferta actual de cada artículo."""
+    items = db.scalars(select(ShoppingItem).order_by(ShoppingItem.checked, ShoppingItem.id)).all()
+    offers = _offers_now(db) if with_offers else None
+    today = date.today()
+    return [_out(i, offers, today) for i in items]
 
 
 @router.post("", response_model=ShoppingItemOut, status_code=201)
@@ -28,11 +48,31 @@ def add_item(data: ShoppingItemCreate, db: Session = Depends(get_db)):
     key = normalize(data.name)
     if not key:
         raise HTTPException(422, "Escribe el nombre del producto.")
-    item = ShoppingItem(name=data.name.strip(), product_key=key, quantity=data.quantity, note=data.note)
+    item = ShoppingItem(name=data.name.strip(), product_key=key, group_key=group_key_for(None, key),
+                        quantity=data.quantity, note=data.note)
     db.add(item)
     db.commit()
     db.refresh(item)
-    return item
+    return _out(item)
+
+
+@router.post("/from-offer/{offer_id}", response_model=ShoppingItemOut, status_code=201)
+def add_from_offer(offer_id: int, quantity: float = 1, db: Session = Depends(get_db)):
+    """Desde Ofertas: añade el artículo (nombre genérico) a Mi lista. Si ya está, no lo duplica."""
+    o = db.get(Offer, offer_id)
+    if not o:
+        raise HTTPException(404, "Oferta no encontrada")
+    name = (o.generic_name or o.product_name).strip()
+    name = name[:1].upper() + name[1:]
+    gkey = offer_group(o)
+    existing = db.scalar(select(ShoppingItem).where(ShoppingItem.group_key == gkey, ShoppingItem.checked.is_(False)))
+    if existing:
+        return _out(existing)
+    item = ShoppingItem(name=name, product_key=normalize(name), group_key=gkey, quantity=quantity)
+    db.add(item)
+    db.commit()
+    db.refresh(item)
+    return _out(item)
 
 
 @router.delete("/checked", status_code=204)
@@ -42,55 +82,42 @@ def clear_checked(db: Session = Depends(get_db)):
     db.commit()
 
 
+@router.delete("", status_code=204)
+def clear_all(db: Session = Depends(get_db)):
+    """Borra toda Mi lista."""
+    db.query(ShoppingItem).delete()
+    db.commit()
+
+
 @router.get("/plan", response_model=ShoppingPlan)
-def plan(per_item: int = Query(3, ge=1, le=10, description="Cuántas alternativas mostrar por artículo"),
-         db: Session = Depends(get_db)):
-    """Pantalla 3: para cada artículo pendiente de tu lista, las ofertas encontradas y la más barata."""
-    items = db.scalars(
-        select(ShoppingItem).where(ShoppingItem.checked.is_(False)).order_by(ShoppingItem.id)
-    ).all()
+def plan(per_item: int = Query(3, ge=1, le=10), db: Session = Depends(get_db)):
+    """Para cada artículo pendiente, las ofertas encontradas en tus centros y la más barata."""
+    items = db.scalars(select(ShoppingItem).where(ShoppingItem.checked.is_(False)).order_by(ShoppingItem.id)).all()
+    offers = _offers_now(db)
     today = date.today()
-    still_valid = or_(Offer.valid_to.is_(None), Offer.valid_to >= today)
-
-    rows: list[ShoppingRow] = []
-    without: list[ShoppingItem] = []
+    rows, without = [], []
     totals: dict[str, list] = defaultdict(lambda: [0, 0.0])
-
     for item in items:
-        tokens = significant_tokens(item.product_key)
-        offers = []
-        if tokens:
-            stmt = select(Offer).where(still_valid, *[Offer.product_key.contains(t) for t in tokens])
-            offers = rank_offers(list(db.scalars(stmt).all()))
-        if not offers:
-            without.append(item)
+        found = candidates(item.group_key, item.product_key, offers)
+        if not found:
+            without.append(_out(item))
             continue
-
-        best = offers[0]
+        best = found[0]
+        best_val = sort_value(best)[1]
         shown = []
-        for o in offers[: per_item + 1]:
-            ci = CompareItem.model_validate(o)
-            if best.unit_price and o.unit_label == best.unit_label and o.unit_price:
-                ci.vs_best_pct = round((o.unit_price / best.unit_price - 1) * 100, 1)
+        for o in found[: per_item + 1]:
+            ci = CompareItem(**to_out(o, today).model_dump())
+            if best_val and sort_value(o)[0] == sort_value(best)[0] and o.unit_label == best.unit_label:
+                ci.vs_best_pct = round((sort_value(o)[1] / best_val - 1) * 100, 1)
             shown.append(ci)
-        rows.append(ShoppingRow(
-            item=ShoppingItemOut.model_validate(item),
-            best=shown[0],
-            alternatives=shown[1:],
-        ))
-        totals[best.store][0] += 1
-        totals[best.store][1] += best.price * item.quantity
-
-    by_store = sorted(
-        (StoreTotal(store=s, items=n, total=round(t, 2)) for s, (n, t) in totals.items()),
-        key=lambda x: -x.total,
-    )
-    return ShoppingPlan(
-        rows=rows,
-        without_offers=[ShoppingItemOut.model_validate(i) for i in without],
-        by_store=by_store,
-        total=round(sum(s.total for s in by_store), 2),
-    )
+        rows.append(ShoppingRow(item=_out(item), best=shown[0], alternatives=shown[1:]))
+        name = best.center.name if best.center else best.store
+        totals[name][0] += 1
+        totals[name][1] += (best.effective_price or best.price) * item.quantity
+    by_store = sorted((StoreTotal(store=s, items=n, total=round(t, 2)) for s, (n, t) in totals.items()),
+                      key=lambda x: -x.total)
+    return ShoppingPlan(rows=rows, without_offers=without, by_store=by_store,
+                        total=round(sum(s.total for s in by_store), 2))
 
 
 @router.patch("/{item_id}", response_model=ShoppingItemOut)
@@ -99,14 +126,15 @@ def update_item(item_id: int, data: ShoppingItemUpdate, db: Session = Depends(ge
     if not item:
         raise HTTPException(404, "Artículo no encontrado")
     changes = data.model_dump(exclude_unset=True)
-    if "name" in changes and changes["name"]:
-        item.name, item.product_key = changes["name"].strip(), normalize(changes["name"])
+    if changes.get("name"):
+        key = normalize(changes["name"])
+        item.name, item.product_key, item.group_key = changes["name"].strip(), key, group_key_for(None, key)
     for field in ("quantity", "note", "checked"):
         if field in changes:
             setattr(item, field, changes[field])
     db.commit()
     db.refresh(item)
-    return item
+    return _out(item)
 
 
 @router.delete("/{item_id}", status_code=204)

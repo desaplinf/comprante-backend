@@ -5,12 +5,14 @@ import secrets
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
-from .database import Base, engine
-from .routers import sources, offers, habituals, shopping
+from .database import SessionLocal, ensure_schema
+from .routers import basket, centers, habituals, offers, remote, shopping, sources
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
-Base.metadata.create_all(bind=engine)
+ensure_schema()
+with SessionLocal() as _db:
+    centers.ensure_centers(_db)
 
 API_KEY = os.getenv("API_KEY", "").strip()
 # En la nube (Render) la recogida se hace desde GitHub Actions, no desde la API.
@@ -33,10 +35,13 @@ app.add_middleware(
 )
 
 protegido = [Depends(require_key)]
+app.include_router(centers.router, dependencies=protegido)
 app.include_router(sources.router, dependencies=protegido)
 app.include_router(offers.router, dependencies=protegido)
 app.include_router(habituals.router, dependencies=protegido)
 app.include_router(shopping.router, dependencies=protegido)
+app.include_router(basket.router, dependencies=protegido)
+app.include_router(remote.router, dependencies=protegido)
 
 if ENABLE_COLLECT_API:
     from .routers import collect
@@ -45,4 +50,4 @@ if ENABLE_COLLECT_API:
 
 @app.get("/")
 def root():
-    return {"app": "COMPRANTE", "status": "ok"}
+    return {"app": "COMPRANTE", "status": "ok", "version": "modulo-5"}

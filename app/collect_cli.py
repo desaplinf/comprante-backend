@@ -3,6 +3,7 @@
 Uso (en backend, con el entorno virtual activo):
     python -m app.collect_cli            # recoge lo que haya cambiado
     python -m app.collect_cli --force    # fuerza todas las fuentes
+    python -m app.collect_cli --sources 3,5   # solo esas fuentes (lo usa la recogida bajo demanda)
 """
 import asyncio
 import inspect
@@ -10,8 +11,9 @@ import logging
 import sys
 
 from . import config
-from .database import Base, engine, SessionLocal
-from .services.collector import run_collection_many, active_source_ids
+from .database import SessionLocal, ensure_schema
+from .routers.centers import ensure_centers
+from .services.collector import active_source_ids, purge_expired, run_collection_many
 
 log = logging.getLogger("collect_cli")
 
@@ -24,11 +26,20 @@ def main() -> int:
         log.error(error)
         return 1
 
-    Base.metadata.create_all(bind=engine)
+    ensure_schema()
     force = "--force" in sys.argv
+    wanted: list[int] = []
+    if "--sources" in sys.argv:
+        i = sys.argv.index("--sources")
+        raw = sys.argv[i + 1] if i + 1 < len(sys.argv) else ""
+        wanted = [int(x) for x in raw.split(",") if x.strip().isdigit()]
 
     with SessionLocal() as db:
-        ids = active_source_ids(db)
+        ensure_centers(db)
+        removed = purge_expired(db)
+        if removed:
+            log.info("Quitados %d catálogos/ofertas caducados", removed)
+        ids = wanted or active_source_ids(db)
     if not ids:
         log.warning("No hay fuentes activas. Nada que recoger.")
         return 0

@@ -21,6 +21,15 @@ ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5").strip()
 REQUEST_DELAY_SECONDS = float(os.getenv("REQUEST_DELAY_SECONDS", "7"))
 MAX_PAGES_PER_CATALOG = int(os.getenv("MAX_PAGES_PER_CATALOG", "10"))
 
+MAX_SEARCH_ITEMS = int(os.getenv("MAX_SEARCH_ITEMS", "20"))   # artículos a buscar por web de centro
+
+# Recogida bajo demanda: el servidor pide a GitHub Actions que lance la recogida
+GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "").strip()
+GITHUB_REPO = os.getenv("GITHUB_REPO", "").strip()          # ej. desaplinf/comprante-backend
+GITHUB_REF = os.getenv("GITHUB_REF_NAME", "main").strip() or "main"
+GITHUB_WORKFLOW = os.getenv("GITHUB_WORKFLOW_FILE", "collect.yml").strip()
+STALE_HOURS = float(os.getenv("STALE_HOURS", "12"))   # al marcar un centro, recoger si lleva más de X horas
+
 CATALOGS_DIR = BASE_DIR / "catalogs"
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "

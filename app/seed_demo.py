@@ -5,8 +5,9 @@ Uso (desde backend/, con el entorno virtual activo):
 """
 from datetime import date, timedelta
 
-from .database import Base, engine, SessionLocal
-from .models import Source, Offer, Habitual, ShoppingItem
+from .database import SessionLocal, ensure_schema
+from .models import Center, Source, Offer, Habitual, ShoppingItem
+from .services.offerdata import apply_promo, group_key_for
 from .services.text import normalize
 from .services.units import compute_unit_price
 
@@ -15,6 +16,7 @@ DEMO = [
     ("Carrefour", "Leche entera Puleva pack 6", "lácteos", 5.94, 6, 1, "l", None),
     ("Lidl", "Leche entera Milbona pack 6", "lácteos", 5.34, 6, 1, "l", None),
     ("Dia", "Leche entera Pascual 1 L", "lácteos", 1.05, None, 1, "l", "2ª unidad al 50%"),
+    ("Alcampo", "Yogur natural Danone pack 4", "lácteos", 1.80, 4, 125, "g", "3x2"),
     ("Alcampo", "Leche entera Alcampo pack 6", "lácteos", 5.70, 6, 1, "l", None),
     ("Carrefour", "Aceite de oliva virgen extra 1 L", "despensa", 8.99, None, 1, "l", None),
     ("Lidl", "Aceite de oliva virgen extra 750 ml", "despensa", 6.49, None, 750, "ml", None),
@@ -36,7 +38,7 @@ DEMO = [
 
 
 def main() -> None:
-    Base.metadata.create_all(bind=engine)
+    ensure_schema()
     db = SessionLocal()
     try:
         for s in db.query(Source).filter(Source.url.like("demo://%")).all():
@@ -46,21 +48,29 @@ def main() -> None:
         sources: dict[str, Source] = {}
         for store, name, cat, price, pack, size, unit, note in DEMO:
             if store not in sources:
-                src = Source(name=f"Demo {store}", store=store, kind="catalog",
+                center = db.query(Center).filter(Center.chain == store).first()
+                if center is None:
+                    center = Center(chain=store, name=store, selected=True)
+                    db.add(center)
+                    db.flush()
+                src = Source(name=f"Demo {store}", store=store, kind="web", center_id=center.id,
                              url=f"demo://{store.lower()}", last_status="ok")
                 db.add(src)
                 db.flush()
                 sources[store] = src
             info = compute_unit_price(price, pack, size, unit)
-            db.add(Offer(
-                source_id=sources[store].id, store=store, product_name=name,
-                product_key=normalize(name), category=cat, price=price, offer_note=note,
+            offer = Offer(
+                source_id=sources[store].id, center_id=sources[store].center_id, store=store,
+                product_name=name, product_key=normalize(name), category=cat, price=price, offer_note=note,
+                group_key=group_key_for(None, normalize(name)),
                 quantity_value=info.total_value if info else None,
                 quantity_unit=info.total_unit if info else None,
                 unit_price=info.unit_price if info else None,
                 unit_label=info.unit_label if info else None,
                 valid_from=date.today(), valid_to=date.today() + timedelta(days=7),
-            ))
+            )
+            apply_promo(offer)
+            db.add(offer)
         db.commit()
 
         # Lista y compras habituales de ejemplo (solo si todavía no tienes datos propios)

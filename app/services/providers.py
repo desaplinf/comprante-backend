@@ -25,7 +25,7 @@ class Provider:
     def from_image(self, data: bytes, media_type: str, store: str) -> list[dict]:
         raise NotImplementedError
 
-    def from_text(self, text: str, store: str) -> list[dict]:
+    def from_text(self, text: str, store: str, extra: str = "") -> list[dict]:
         raise NotImplementedError
 
 
@@ -77,8 +77,8 @@ class GeminiProvider(Provider):
             {"text": user_text(store) + " Extrae todas las ofertas de esta página del folleto."},
         ])
 
-    def from_text(self, text: str, store: str) -> list[dict]:
-        return self._call([{"text": f"{user_text(store)}\nTexto de la web:\n\n{text}"}])
+    def from_text(self, text: str, store: str, extra: str = "") -> list[dict]:
+        return self._call([{"text": f"{user_text(store, extra)}\nTexto de la web:\n\n{text}"}])
 
 
 # ------------------------------- Ollama (local) -----------------------------
@@ -108,8 +108,8 @@ class OllamaProvider(Provider):
         b64 = base64.standard_b64encode(data).decode()
         return self._call(user_text(store) + " Extrae todas las ofertas de esta página del folleto.", [b64])
 
-    def from_text(self, text: str, store: str) -> list[dict]:
-        return self._call(f"{user_text(store)}\nTexto de la web:\n\n{text}")
+    def from_text(self, text: str, store: str, extra: str = "") -> list[dict]:
+        return self._call(f"{user_text(store, extra)}\nTexto de la web:\n\n{text}")
 
 
 # ------------------------------- Claude (de pago) ---------------------------
@@ -137,8 +137,8 @@ class AnthropicProvider(Provider):
             {"type": "text", "text": user_text(store) + " Extrae todas las ofertas de esta página del folleto."},
         ])
 
-    def from_text(self, text: str, store: str) -> list[dict]:
-        return self._call(f"{user_text(store)}\nTexto de la web:\n\n{text}")
+    def from_text(self, text: str, store: str, extra: str = "") -> list[dict]:
+        return self._call(f"{user_text(store, extra)}\nTexto de la web:\n\n{text}")
 
 
 def get_provider() -> Provider:

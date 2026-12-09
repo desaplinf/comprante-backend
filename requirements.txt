@@ -6,5 +6,6 @@ pydantic
 httpx
 playwright
 pymupdf
+pillow
 python-dotenv
 # anthropic   <- solo si usas LLM_PROVIDER=anthropic
